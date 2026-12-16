@@ -119,10 +119,17 @@ function personality_label(?string $personality): string
 function pigeon_names(): array
 {
     return [
+        // Nomi "classici"
         'Archimede', 'Biscotto', 'Cleo', 'Dottie', 'Ernesto',
         'Frittella', 'Gnocchi', 'Orazio', 'Iggy', 'Ginepro',
         'Lenticchia', 'Mortimer', 'Noodle', 'Pretzel', 'Rabarbaro',
         'Vesper', 'Waffle', 'Serse', 'Yolanda', 'Zeppola',
+        // Dolci
+        'Babà', 'Bignè', 'Brioche', 'Brownie', 'Cannolo',
+        'Cheesecake', 'Churro', 'Ciambella', 'Croissant', 'Cupcake',
+        'Éclair', 'Gelato', 'Macaron', 'Maritozzo', 'Meringa',
+        'Muffin', 'Panettone', 'Panna Cotta', 'Profiterole', 'Sfogliatella',
+        'Sorbetto', 'Strudel', 'Tiramisù', 'Torta', 'Zabaione',
     ];
 }
 
