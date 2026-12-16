@@ -63,8 +63,9 @@ if ($method === 'GET') {
     }
 
     $chatId = (int) $chat['id'];
-    $blocked = is_blocked_between($meId, $otherId);
-    $iBlocked = has_blocked($meId, $otherId);
+    $blockFlags = block_flags_between($meId, $otherId);
+    $blocked = $blockFlags['blocked'];
+    $iBlocked = $blockFlags['blocked_by_me'];
 
     if ($blocked) {
         $search = trim(param_string($_GET, 'search'));
@@ -101,8 +102,11 @@ if ($method === 'GET') {
 
     if ($accepted) {
         maybe_run_maintenance($chatId);
-        maybe_pigeon_speak($chatId, $now);
-        $pigeon = pigeon_payload(get_pigeon($chatId), $meId, $now);
+        $pigeonRow = get_pigeon($chatId);
+        if (maybe_pigeon_speak($chatId, $now, $pigeonRow)) {
+            $pigeonRow = get_pigeon($chatId);
+        }
+        $pigeon = pigeon_payload($pigeonRow, $meId, $now);
     }
 
     $firstUnreadId = $sinceId === 0 ? first_unread_message_id($chatId, $meId) : 0;
@@ -124,6 +128,11 @@ if ($method === 'GET') {
     $receipts = partner_read_receipt($chatId, $otherId);
     $typing = $accepted ? is_user_typing($chatId, $otherId, $now) : false;
 
+    // Il conteggio messaggi serve solo alle chat in attesa (limite di un
+    // messaggio di presentazione): evitare COUNT(*) a ogni polling.
+    $isPending = (string) $chat['status'] === 'pending';
+    $messageCount = $isPending ? count_chat_messages($chatId) : 0;
+
     json_response([
         'messages' => $messages,
         'changes' => $changes,
@@ -133,7 +142,7 @@ if ($method === 'GET') {
             $meId,
             false,
             $iBlocked,
-            count_chat_messages($chatId)
+            $messageCount
         ),
         'receipts' => $receipts,
         'typing' => $typing,
@@ -212,7 +221,8 @@ if ($method === 'POST') {
             $chatId = (int) $chat['id'];
         }
 
-        $messageCount = count_chat_messages($chatId);
+        $isPending = (string) $chat['status'] === 'pending';
+        $messageCount = $isPending ? count_chat_messages($chatId) : 0;
         $denied = chat_send_denied_reason($chat, $meId, $messageCount, false);
         if ($denied !== null) {
             json_error(409, $denied);
@@ -253,7 +263,7 @@ if ($method === 'POST') {
                 $meId,
                 false,
                 false,
-                $messageCount + 1
+                $isPending ? $messageCount + 1 : 0
             ),
         ]);
     }

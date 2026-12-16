@@ -306,6 +306,27 @@ function is_blocked_between(int $a, int $b): bool
     return (int) $stmt->fetchColumn() > 0;
 }
 
+/**
+ * Stato dei blocchi tra due utenti in un'unica query:
+ * ['blocked' => bool, 'blocked_by_me' => bool].
+ */
+function block_flags_between(int $me, int $other): array
+{
+    $stmt = db()->prepare(
+        'SELECT COALESCE(SUM(blocker_id = ?), 0) AS by_me, COUNT(*) AS total
+           FROM blocks
+          WHERE (blocker_id = ? AND blocked_id = ?)
+             OR (blocker_id = ? AND blocked_id = ?)'
+    );
+    $stmt->execute([$me, $me, $other, $other, $me]);
+    $row = $stmt->fetch() ?: [];
+
+    return [
+        'blocked' => (int) ($row['total'] ?? 0) > 0,
+        'blocked_by_me' => (int) ($row['by_me'] ?? 0) > 0,
+    ];
+}
+
 function block_user(int $blockerId, int $blockedId): void
 {
     if ($blockerId === $blockedId) {
@@ -875,21 +896,24 @@ function is_user_typing(int $chatId, int $userId, int $now): bool
 
 function partner_read_receipt(int $chatId, int $otherId): array
 {
-    $stmt = db()->prepare('SELECT read_receipts FROM users WHERE id = ?');
-    $stmt->execute([$otherId]);
-    $enabled = (int) $stmt->fetchColumn() === 1;
-
-    if (!$enabled) {
+    // Una sola query: preferenza dell'altro utente e suo ultimo messaggio letto.
+    $stmt = db()->prepare(
+        'SELECT u.read_receipts, r.last_read_message_id
+           FROM users u
+           LEFT JOIN chat_reads r ON r.chat_id = ? AND r.user_id = u.id
+          WHERE u.id = ?'
+    );
+    $stmt->execute([$chatId, $otherId]);
+    $row = $stmt->fetch();
+    if (!$row || (int) $row['read_receipts'] !== 1) {
         return ['enabled' => false, 'last_read_id' => 0];
     }
 
-    $stmt = db()->prepare('SELECT last_read_message_id FROM chat_reads WHERE chat_id = ? AND user_id = ?');
-    $stmt->execute([$chatId, $otherId]);
-    $lastRead = $stmt->fetchColumn();
-
     return [
         'enabled' => true,
-        'last_read_id' => $lastRead === false ? 0 : (int) $lastRead,
+        'last_read_id' => $row['last_read_message_id'] === null
+            ? 0
+            : (int) $row['last_read_message_id'],
     ];
 }
 
@@ -1063,20 +1087,27 @@ function list_saved_messages(int $userId): array
 
 function first_unread_message_id(int $chatId, int $userId): int
 {
+    $read = db()->prepare('SELECT last_read_message_id FROM chat_reads WHERE chat_id = ? AND user_id = ?');
+    $read->execute([$chatId, $userId]);
+    $lastRead = $read->fetchColumn();
+    $lastReadId = $lastRead === false ? 0 : (int) $lastRead;
+
+    // Ricerca per intervallo su idx_chat_id (chat_id, id): si ferma al primo
+    // messaggio non letto senza scorrere tutta la cronologia della chat.
     $stmt = db()->prepare(
-        'SELECT MIN(m.id)
-           FROM messages m
-           LEFT JOIN chat_reads r ON r.chat_id = m.chat_id AND r.user_id = ?
-          WHERE m.chat_id = ?
-            AND m.deleted_at IS NULL
-            AND m.expired_at IS NULL
-            AND m.id > COALESCE(r.last_read_message_id, 0)
-            AND (m.user_id IS NULL OR m.user_id <> ?)'
+        'SELECT id FROM messages FORCE INDEX (idx_chat_id)
+          WHERE chat_id = ?
+            AND id > ?
+            AND deleted_at IS NULL
+            AND expired_at IS NULL
+            AND (user_id IS NULL OR user_id <> ?)
+          ORDER BY id ASC
+          LIMIT 1'
     );
-    $stmt->execute([$userId, $chatId, $userId]);
+    $stmt->execute([$chatId, $lastReadId, $userId]);
     $first = $stmt->fetchColumn();
 
-    return $first === false || $first === null ? 0 : (int) $first;
+    return $first === false ? 0 : (int) $first;
 }
 
 /**
@@ -1255,9 +1286,8 @@ function unread_counts(int $me): array
 function latest_notification_message_id(int $me): int
 {
     $stmt = db()->prepare(
-        'SELECT COALESCE(MAX(m.id), 0)
-           FROM messages m
-           JOIN chats c ON c.id = m.chat_id
+        'SELECT c.id
+           FROM chats c
            JOIN users partner
              ON partner.id = CASE WHEN c.user_a_id = ? THEN c.user_b_id ELSE c.user_a_id END
           WHERE c.status = \'accepted\'
@@ -1269,8 +1299,23 @@ function latest_notification_message_id(int $me): int
             )'
     );
     $stmt->execute([$me, $me, $me, $me, $me]);
+    $chatIds = array_map('intval', $stmt->fetchAll(PDO::FETCH_COLUMN));
 
-    return (int) $stmt->fetchColumn();
+    // MAX(id) con FORCE INDEX su (chat_id, id) è una lookup O(log n) per chat,
+    // invece di scorrere tutti i messaggi delle conversazioni dell'utente.
+    $maxStmt = db()->prepare(
+        'SELECT MAX(id) FROM messages FORCE INDEX (idx_chat_id) WHERE chat_id = ?'
+    );
+    $latest = 0;
+    foreach ($chatIds as $chatId) {
+        $maxStmt->execute([$chatId]);
+        $id = (int) $maxStmt->fetchColumn();
+        if ($id > $latest) {
+            $latest = $id;
+        }
+    }
+
+    return $latest;
 }
 
 /**

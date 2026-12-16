@@ -103,7 +103,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 $chat = find_chat_between($meId, $otherId);
 $blocked = $chat !== null && is_blocked_between($meId, $otherId);
 $iBlocked = $blocked && has_blocked($meId, $otherId);
-$messageCount = $chat !== null ? count_chat_messages((int) $chat['id']) : 0;
+$messageCount = ($chat !== null && !$blocked && (string) $chat['status'] === 'pending')
+    ? count_chat_messages((int) $chat['id'])
+    : 0;
 $chatState = $chat !== null
     ? chat_state_payload($chat, $meId, $blocked, $iBlocked, $messageCount)
     : empty_chat_state();

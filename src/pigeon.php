@@ -327,15 +327,19 @@ function pigeon_messages_since(int $chatId, int $since): int
  * e da due tetti, orario e giornaliero. L'update condizionale evita doppi
  * messaggi quando entrambi gli utenti fanno poll nello stesso istante.
  */
-function maybe_pigeon_speak(int $chatId, int $now): void
+function maybe_pigeon_speak(int $chatId, int $now, ?array $pigeon = null): bool
 {
-    $pdo = db();
-    $stmt = $pdo->prepare("SELECT * FROM pigeons WHERE chat_id = ? AND status = 'active'");
-    $stmt->execute([$chatId]);
-    $pigeon = $stmt->fetch();
-    if (!$pigeon) {
-        return;
+    // Il chiamante può passare il piccione già letto per la risposta, evitando
+    // una seconda SELECT identica a ogni polling.
+    if ($pigeon === null) {
+        $stmt = db()->prepare("SELECT * FROM pigeons WHERE chat_id = ? AND status = 'active'");
+        $stmt->execute([$chatId]);
+        $pigeon = $stmt->fetch() ?: null;
     }
+    if (!$pigeon || (string) ($pigeon['status'] ?? '') !== 'active') {
+        return false;
+    }
+    $pdo = db();
 
     $hunger = current_hunger($pigeon, $now);
     $band = hunger_band($hunger);
@@ -346,16 +350,16 @@ function maybe_pigeon_speak(int $chatId, int $now): void
     if ($lastSpoke !== null) {
         $last = utc_ts($lastSpoke);
         if ($now - $last < speak_gap_seconds($band, $last)) {
-            return;
+            return false;
         }
     }
 
     // Tetti orari e giornalieri: la query gira solo quando l'intervallo è scaduto.
     if (pigeon_messages_since($chatId, $now - 3600) >= PIGEON_MSGS_PER_HOUR) {
-        return;
+        return false;
     }
     if (pigeon_messages_since($chatId, $now - 86400) >= PIGEON_MSGS_PER_DAY) {
-        return;
+        return false;
     }
 
     $nowSql = gmdate('Y-m-d H:i:s', $now);
@@ -383,7 +387,7 @@ function maybe_pigeon_speak(int $chatId, int $now): void
     $update->execute($params);
 
     if ($update->rowCount() !== 1) {
-        return;
+        return false;
     }
 
     insert_pigeon_message(
@@ -391,6 +395,8 @@ function maybe_pigeon_speak(int $chatId, int $now): void
         pick_speech_phrase((string) $pigeon['personality'], $band),
         $nowSql
     );
+
+    return true;
 }
 
 // --- Azioni ---------------------------------------------------------------

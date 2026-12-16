@@ -133,6 +133,15 @@ Per una nuova installazione importalo con phpMyAdmin o `mysql -u utente -p nome_
 schema.sql`. Per ripartire da zero in sviluppo, ricrea le tabelle e reimporta lo stesso
 file.
 
+Se aggiorni un database già esistente, aggiungi gli indici più recenti per tenere veloci
+le chat lunghe:
+
+```sql
+ALTER TABLE messages
+  ADD KEY idx_messages_chat_created (chat_id, created_at),
+  ADD KEY idx_messages_expired (expired_at);
+```
+
 ### Sezione admin
 
 Gli utenti con `users.is_admin = 1` vedono il link **Admin** nella barra di navigazione e
