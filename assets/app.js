@@ -1500,11 +1500,15 @@
 
       box.append(icon, copy, actions);
 
-      const topbar = document.querySelector('.topbar');
-      if (topbar && topbar.parentNode) {
-        topbar.insertAdjacentElement('afterend', box);
+      // Inserito nel flusso della pagina (non sopra il layout): in home nel
+      // main della colonna principale, altrove come prima sezione del <main>.
+      const homeMain = document.querySelector('[data-home] .home-main');
+      const pageMain = document.querySelector('main.page');
+      const host = homeMain || pageMain;
+      if (host) {
+        host.insertBefore(box, host.firstElementChild);
       } else {
-        document.body.insertBefore(box, document.body.firstChild);
+        return box;
       }
 
       banner = box;
