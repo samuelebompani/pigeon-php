@@ -1608,6 +1608,10 @@
 
     function closePicker() {
       if (activePicker) {
+        const row = activePicker.closest('.log-entry');
+        if (row) {
+          row.classList.remove('has-picker');
+        }
         activePicker.remove();
         activePicker = null;
       }
@@ -1615,6 +1619,10 @@
 
     function closeMenu() {
       if (activeMenu) {
+        const row = activeMenu.closest('.log-entry');
+        if (row) {
+          row.classList.remove('has-menu');
+        }
         activeMenu.remove();
         activeMenu = null;
       }
@@ -1659,6 +1667,7 @@
       }
       body.appendChild(menu);
       activeMenu = menu;
+      row.classList.add('has-menu');
     }
 
     function stickerNameLabel(sticker) {
@@ -1822,6 +1831,18 @@
       });
       body.appendChild(picker);
       activePicker = picker;
+      row.classList.add('has-picker');
+
+      // Se il messaggio è in fondo alla lista, il picker sotto la bolla
+      // finirebbe fuori dall'area visibile (o sotto il composer): aprilo sopra.
+      const listRect = messagesEl.getBoundingClientRect();
+      const bodyRect = body.getBoundingClientRect();
+      const pickerRect = picker.getBoundingClientRect();
+      const overflowsBottom = pickerRect.bottom > listRect.bottom - 6;
+      const fitsAbove = bodyRect.top - pickerRect.height - 8 >= listRect.top;
+      if (overflowsBottom && fitsAbove) {
+        picker.classList.add('reaction-picker-up');
+      }
     }
 
     async function reactToMessage(message, emoji) {
@@ -3463,6 +3484,128 @@
         submitBtn.disabled = !chatCanSend;
         input.focus();
       }
+    });
+
+    // --- Tastiera mobile e viewport dinamico ------------------------------
+    // Su iOS la tastiera riduce il visualViewport ma non il layout: adattiamo
+    // l'altezza della chat e, alla chiusura, riallineiamo scroll e piccione.
+
+    const viewport = window.visualViewport || null;
+    let viewportHeight = 0;
+    let viewportSyncFrame = 0;
+    let viewportSettleTimer = 0;
+    let keyboardWasOpen = false;
+    let keepMessagesAtBottom = true;
+    let adjustingMessagesScroll = false;
+
+    function keyboardIsOpen() {
+      return Boolean(viewport) && window.innerHeight - viewport.height > 120;
+    }
+
+    function pinMessagesToBottomNow() {
+      adjustingMessagesScroll = true;
+      const previousBehavior = messagesEl.style.scrollBehavior;
+      messagesEl.style.scrollBehavior = 'auto';
+      messagesEl.scrollTop = messagesEl.scrollHeight;
+      messagesEl.style.scrollBehavior = previousBehavior;
+      keepMessagesAtBottom = true;
+      window.requestAnimationFrame(() => {
+        adjustingMessagesScroll = false;
+      });
+    }
+
+    function settleViewportLayout(wasAtBottom, keyboardClosed) {
+      if (keyboardClosed) {
+        window.scrollTo(0, 0);
+      }
+      if (wasAtBottom) {
+        pinMessagesToBottomNow();
+      }
+      if (flightPigeon) {
+        if (flying && activeFlight) {
+          // Le traiettorie sono calcolate sull'area messaggi: se cambia
+          // molto, il piccione rientra e riparte dalle nuove coordinate.
+          cancelActiveFlight();
+        } else if (!flying) {
+          perchChatBird(flightPigeon);
+        }
+      }
+    }
+
+    function handleViewportChange() {
+      if (!viewport) {
+        return;
+      }
+      if (Math.abs((viewport.scale || 1) - 1) > 0.01) {
+        return;
+      }
+      const height = Math.round(viewport.height);
+      if (height <= 0) {
+        return;
+      }
+      document.documentElement.style.setProperty('--app-height', height + 'px');
+
+      const keyboardOpen = keyboardIsOpen();
+      const keyboardClosed = keyboardWasOpen && !keyboardOpen;
+      keyboardWasOpen = keyboardOpen;
+
+      const previousHeight = viewportHeight;
+      viewportHeight = height;
+      const heightChanged = previousHeight > 0 && Math.abs(height - previousHeight) > 24;
+      if (!heightChanged && !keyboardClosed) {
+        return;
+      }
+
+      if (height > previousHeight || keyboardClosed) {
+        // La tastiera si sta chiudendo: annulla subito eventuali scroll
+        // residui della pagina prima di ripristinare il layout.
+        window.scrollTo(0, 0);
+      }
+
+      const wasAtBottom = keepMessagesAtBottom;
+      window.clearTimeout(viewportSettleTimer);
+      viewportSettleTimer = window.setTimeout(() => {
+        viewportSettleTimer = 0;
+        settleViewportLayout(wasAtBottom, keyboardClosed);
+      }, 90);
+    }
+
+    function scheduleViewportChange() {
+      if (viewportSyncFrame) {
+        return;
+      }
+      viewportSyncFrame = window.requestAnimationFrame(() => {
+        viewportSyncFrame = 0;
+        handleViewportChange();
+      });
+    }
+
+    function resetPageScrollOnKeyboardClose() {
+      if (document.activeElement && /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName)) {
+        return;
+      }
+      window.scrollTo(0, 0);
+      scheduleViewportChange();
+    }
+
+    if (viewport) {
+      document.documentElement.style.setProperty('--app-height', Math.round(viewport.height) + 'px');
+      viewportHeight = Math.round(viewport.height);
+      keyboardWasOpen = keyboardIsOpen();
+      viewport.addEventListener('resize', scheduleViewportChange);
+      viewport.addEventListener('scroll', scheduleViewportChange);
+    }
+    window.addEventListener('resize', scheduleViewportChange);
+    window.addEventListener('orientationchange', scheduleViewportChange);
+    messagesEl.addEventListener('scroll', () => {
+      // Durante il cambio di viewport il browser può aggiustare l'ancoraggio
+      // dello scroll: non deve far perdere lo stato "in fondo alla chat".
+      if (!adjustingMessagesScroll && !viewportSettleTimer) {
+        keepMessagesAtBottom = isNearBottom();
+      }
+    }, { passive: true });
+    root.addEventListener('focusout', () => {
+      window.setTimeout(resetPageScrollOnKeyboardClose, 80);
     });
 
     // --- Avvio ------------------------------------------------------------

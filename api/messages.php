@@ -137,7 +137,10 @@ if ($method === 'GET') {
         ),
         'receipts' => $receipts,
         'typing' => $typing,
-        'sync_at' => gmdate('Y-m-d H:i:s'),
+        // Ora di inizio della richiesta: qualunque modifica avvenuta durante
+        // (o dopo) questa risposta avrà updated_at >= sync_at e verrà quindi
+        // recuperata al prossimo polling come "change".
+        'sync_at' => $syncAt,
         'first_unread_id' => $firstUnreadId,
         'pinned' => pinned_message_payload($chatId, $meId),
     ]);

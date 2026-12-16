@@ -1889,11 +1889,27 @@ img {
 
 /* --- Chat -------------------------------------------------------------- */
 
+html:has(body.chat-page) {
+  height: 100%;
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+
+/* La chat occupa esattamente la viewport visibile: su mobile la tastiera
+   riduce il visualViewport e --app-height (aggiornata da app.js) evita che
+   l'input finisca sotto la tastiera o che il layout resti fuori posto. */
 .chat-page {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
   display: flex;
   flex-direction: column;
+  height: 100vh;
   height: 100dvh;
+  height: var(--app-height, 100dvh);
   overflow: hidden;
+  overscroll-behavior: none;
 }
 
 .chat-page .topbar {
@@ -2296,11 +2312,20 @@ img {
 }
 
 .log-entry {
+  position: relative;
   display: flex;
   align-items: flex-end;
   gap: 0.55rem;
   padding: 0.16rem 0;
   animation: bubble-in 0.2s ease both;
+}
+
+/* L'animazione con "both" lascia un transform sulla riga, creando uno
+   stacking context: senza un livello esplicito i messaggi successivi
+   coprirebbero picker e menu aperti su una bolla precedente. */
+.log-entry.has-picker,
+.log-entry.has-menu {
+  z-index: 6;
 }
 
 @keyframes bubble-in {
@@ -3634,6 +3659,14 @@ img {
   left: auto;
 }
 
+/* Aperto verso l'alto quando la bolla è in fondo alla lista. */
+.reaction-picker.reaction-picker-up {
+  top: auto;
+  bottom: 100%;
+  margin-top: 0;
+  margin-bottom: 0.28rem;
+}
+
 .reaction-option {
   padding: 0.28rem;
   border: 0;
@@ -4282,6 +4315,10 @@ img {
   box-shadow: var(--shadow-sm);
 }
 
+.admin-head-copy {
+  min-width: 0;
+}
+
 .admin-head h1 {
   margin: 0.15rem 0 0.35rem;
   font-size: clamp(1.6rem, 3vw, 2rem);
@@ -4393,11 +4430,6 @@ img {
   box-shadow: var(--shadow-xs);
 }
 
-.stat-card-compact {
-  padding: 0.85rem 0.95rem;
-  border-radius: 16px;
-}
-
 .stat-label {
   color: var(--muted);
   font-size: 0.68rem;
@@ -4407,6 +4439,7 @@ img {
 }
 
 .stat-value {
+  margin-top: auto;
   color: var(--text-strong);
   font-family: var(--font-display);
   font-size: 2rem;
@@ -4415,13 +4448,34 @@ img {
   font-variant-numeric: tabular-nums;
 }
 
-.stat-card-compact .stat-value {
-  font-size: 1.55rem;
-}
-
 .stat-sub {
+  min-height: 1.1em;
   font-size: 0.76rem;
   line-height: 1.35;
+}
+
+/* Le tre righe di ogni scheda condividono le tracce della griglia:
+   etichette, numeri e sottotitoli restano allineati sulla stessa riga. */
+@supports (grid-template-rows: subgrid) {
+  .stat-grid {
+    row-gap: 0.2rem;
+  }
+
+  .stat-card {
+    display: grid;
+    grid-row: span 3;
+    grid-template-rows: subgrid;
+    align-content: stretch;
+    margin-block: 0.3rem;
+  }
+
+  .stat-value {
+    margin-top: 0;
+  }
+
+  .stat-sub {
+    min-height: 0;
+  }
 }
 
 .admin-panel {
@@ -4446,6 +4500,10 @@ img {
 .admin-panel-sub {
   margin: 0 0 0.6rem;
   font-size: 0.78rem;
+}
+
+.admin-chart-panel {
+  min-width: 0;
 }
 
 .admin-chart {
@@ -4617,6 +4675,186 @@ img {
 
   .chart-bars {
     min-width: 26rem;
+  }
+}
+
+/* Dashboard admin a sezioni */
+.admin-nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  margin: 0 0 1.1rem;
+  padding: 0.4rem;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface);
+  box-shadow: var(--shadow-xs);
+}
+
+.admin-nav a {
+  padding: 0.4rem 0.85rem;
+  border-radius: 999px;
+  color: var(--muted);
+  font-size: 0.8rem;
+  font-weight: 600;
+  text-decoration: none;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.admin-nav a:hover,
+.admin-nav a:focus-visible {
+  background: var(--primary-soft);
+  color: var(--primary-deep);
+}
+
+.admin-nav a[aria-selected="true"] {
+  background: var(--primary);
+  color: #fffdf8;
+}
+
+.admin-nav a[aria-selected="true"]:hover,
+.admin-nav a[aria-selected="true"]:focus-visible {
+  background: var(--primary-deep);
+  color: #fffdf8;
+}
+
+.admin-section-card[hidden] {
+  display: none;
+}
+
+.admin-section-card {
+  scroll-margin-top: 5.5rem;
+  margin-top: 1.1rem;
+  padding: 1.25rem 1.35rem 1.35rem;
+  border: 1px solid var(--border);
+  border-radius: 24px;
+  background: var(--surface);
+  box-shadow: var(--shadow-xs);
+}
+
+.admin-card-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.8rem;
+}
+
+.admin-card-head h2 {
+  margin: 0 0 0.15rem;
+  font-size: 1.08rem;
+  font-family: var(--font-display);
+}
+
+.admin-card-head p {
+  margin: 0;
+  font-size: 0.8rem;
+}
+
+.admin-card-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 2.35rem;
+  height: 2.35rem;
+  border-radius: 13px;
+  background: var(--primary-soft);
+  font-size: 1.15rem;
+  line-height: 1;
+}
+
+.admin-card-body {
+  margin-top: 1rem;
+}
+
+.admin-split {
+  display: grid;
+  grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr);
+  gap: 1.1rem;
+  align-items: start;
+}
+
+.stat-grid-2 {
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+}
+
+.stat-grid-4 {
+  grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
+}
+
+/* Tinte delle schede statistiche */
+.stat-card--primary { --tone: var(--primary); --tone-soft: var(--primary-soft); }
+.stat-card--violet { --tone: var(--violet); --tone-soft: var(--violet-soft); }
+.stat-card--beak { --tone: var(--beak); --tone-soft: var(--beak-soft); }
+.stat-card--green { --tone: var(--green); --tone-soft: var(--green-soft); }
+.stat-card--sky { --tone: #4f8ea8; --tone-soft: #e7f1f6; }
+.stat-card--red { --tone: var(--red); --tone-soft: var(--red-soft); }
+.stat-card--slate { --tone: #6a7480; --tone-soft: var(--surface-3); }
+
+.stat-card[class*="stat-card--"] {
+  position: relative;
+  overflow: hidden;
+  background: linear-gradient(160deg, var(--tone-soft), transparent 72%), var(--surface);
+}
+
+.stat-card[class*="stat-card--"]::before {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 3px;
+  background: var(--tone, var(--primary));
+  opacity: 0.55;
+}
+
+.chart-pair-single {
+  justify-content: center;
+}
+
+.chart-bar-users {
+  width: 42%;
+  max-width: 18px;
+  background: linear-gradient(180deg, #6a8ea7, var(--primary));
+}
+
+.admin-panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+}
+
+.admin-panel-head h3 {
+  margin-bottom: 0.3rem;
+}
+
+.admin-panel-summary {
+  margin: 0 0 0.7rem;
+  font-size: 0.76rem;
+}
+
+.admin-card-body > .admin-columns {
+  margin-top: 1.1rem;
+}
+
+.admin-columns--charts {
+  grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr);
+}
+
+@media (max-width: 900px) {
+  .admin-split,
+  .admin-columns--charts {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 760px) {
+  .admin-nav {
+    border-radius: 18px;
+  }
+
+  .admin-section-card {
+    padding: 1.05rem;
+    border-radius: 20px;
   }
 }
 /* --- Palette picciona e rifiniture layout ------------------------------- */
@@ -5148,5 +5386,38 @@ body {
   .chart-day {
     font-size: 0.46rem;
     letter-spacing: -0.02em;
+  }
+}
+
+/* --- Chat: stacco netto tra testata e area messaggi -------------------- */
+
+.messages {
+  margin-top: 0.55rem;
+  border-top: 1px solid var(--border);
+}
+
+.messages-empty {
+  margin: 0.75rem auto;
+}
+
+@media (max-width: 640px) {
+  .messages {
+    margin-top: 0.45rem;
+  }
+
+  .messages-empty {
+    margin: 0.6rem auto;
+  }
+}
+
+/* Evita lo zoom automatico di iOS Safari quando si apre la tastiera. */
+@media (max-width: 640px) {
+  .chat-search-input,
+  .search-form input,
+  .field input,
+  .field select,
+  .field textarea,
+  .composer-input {
+    font-size: 16px;
   }
 }
