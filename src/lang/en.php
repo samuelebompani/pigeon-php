@@ -519,6 +519,8 @@ return [
     'js.notifications_pending' => 'Notifications not yet allowed.',
     'js.notifications_active' => 'Browser notifications active.',
     'js.notifications_blocked' => 'Notifications blocked: re-enable them in your browser settings.',
+    'js.notification_empty' => 'New message',
+    'js.notification_more' => 'and :count more',
     'js.qr_default_label' => 'QR code for two-factor authentication',
     'js.pigeon_default' => 'The pigeon',
     'js.you' => 'you',

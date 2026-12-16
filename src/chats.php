@@ -1250,6 +1250,95 @@ function unread_counts(int $me): array
 }
 
 /**
+ * Ultimo id di messaggio visibile all'utente nelle chat attive e non bloccate.
+ */
+function latest_notification_message_id(int $me): int
+{
+    $stmt = db()->prepare(
+        'SELECT COALESCE(MAX(m.id), 0)
+           FROM messages m
+           JOIN chats c ON c.id = m.chat_id
+           JOIN users partner
+             ON partner.id = CASE WHEN c.user_a_id = ? THEN c.user_b_id ELSE c.user_a_id END
+          WHERE c.status = \'accepted\'
+            AND (c.user_a_id = ? OR c.user_b_id = ?)
+            AND NOT EXISTS (
+                SELECT 1 FROM blocks b
+                 WHERE (b.blocker_id = ? AND b.blocked_id = partner.id)
+                    OR (b.blocker_id = partner.id AND b.blocked_id = ?)
+            )'
+    );
+    $stmt->execute([$me, $me, $me, $me, $me]);
+
+    return (int) $stmt->fetchColumn();
+}
+
+/**
+ * Nuovi messaggi ricevuti dopo $sinceId nelle chat attive e non bloccate,
+ * filtrati in base alle preferenze di notifica dell'utente.
+ */
+function fetch_notification_activity(
+    int $me,
+    int $sinceId,
+    bool $notifyMessages,
+    bool $notifyPigeon
+): array {
+    if (!$notifyMessages && !$notifyPigeon) {
+        return [];
+    }
+
+    $stmt = db()->prepare(
+        'SELECT m.id, m.chat_id, m.user_id, m.content, m.sticker, m.created_at,
+                author.username AS author, partner.username AS partner
+           FROM messages m
+           JOIN chats c ON c.id = m.chat_id
+           JOIN users partner
+             ON partner.id = CASE WHEN c.user_a_id = ? THEN c.user_b_id ELSE c.user_a_id END
+           LEFT JOIN users author ON author.id = m.user_id
+          WHERE (c.user_a_id = ? OR c.user_b_id = ?)
+            AND c.status = \'accepted\'
+            AND m.id > ?
+            AND m.deleted_at IS NULL
+            AND m.expired_at IS NULL
+            AND (m.expires_at IS NULL OR m.expires_at > ?)
+            AND (m.user_id IS NULL OR m.user_id <> ?)
+            AND NOT EXISTS (
+                SELECT 1 FROM blocks b
+                 WHERE (b.blocker_id = ? AND b.blocked_id = partner.id)
+                    OR (b.blocker_id = partner.id AND b.blocked_id = ?)
+            )
+          ORDER BY m.id DESC
+          LIMIT 50'
+    );
+    $stmt->execute([$me, $me, $me, $sinceId, now_utc(), $me, $me, $me]);
+
+    $messages = [];
+    foreach (array_reverse($stmt->fetchAll()) as $row) {
+        $isPigeon = $row['user_id'] === null;
+        if ($isPigeon && !$notifyPigeon) {
+            continue;
+        }
+        if (!$isPigeon && !$notifyMessages) {
+            continue;
+        }
+        $sticker = $row['sticker'] !== null && message_sticker_allowed((string) $row['sticker'])
+            ? (string) $row['sticker']
+            : null;
+        $messages[] = [
+            'id' => (int) $row['id'],
+            'chat_with' => (string) $row['partner'],
+            'author' => $isPigeon ? null : (string) $row['author'],
+            'is_pigeon' => $isPigeon,
+            'content' => (string) $row['content'],
+            'sticker' => $sticker,
+            'created_at' => utc_to_iso((string) $row['created_at']),
+        ];
+    }
+
+    return $messages;
+}
+
+/**
  * Segna come letti i messaggi fino a $lastMessageId (o fino all'ultimo
  * messaggio della chat se non specificato).
  */

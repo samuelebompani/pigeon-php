@@ -11,7 +11,7 @@
  * (es. /pigeon/).
  */
 
-const VERSION = 'pigeon-v1';
+const VERSION = 'pigeon-v2';
 const CACHE = `pigeon-static-${VERSION}`;
 const OFFLINE_URL = './offline.html';
 const ASSETS_PREFIX = new URL('./assets/', self.location).pathname;
@@ -79,6 +79,37 @@ function cacheFirst(request) {
     return cached || network;
   });
 }
+
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+  const data = event.notification.data || {};
+  const target = typeof data.url === 'string' ? data.url : self.registration.scope;
+
+  event.waitUntil((async () => {
+    const allClients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+    for (const client of allClients) {
+      if (!('focus' in client)) {
+        continue;
+      }
+      try {
+        await client.focus();
+      } catch (error) {
+        // il client potrebbe non essere più focalizzabile
+      }
+      if (client.url !== target && 'navigate' in client) {
+        try {
+          await client.navigate(target);
+        } catch (error) {
+          // in caso di errore il client resta sulla pagina corrente
+        }
+      }
+      return;
+    }
+    if (self.clients.openWindow) {
+      await self.clients.openWindow(target);
+    }
+  })());
+});
 
 self.addEventListener('fetch', (event) => {
   const request = event.request;

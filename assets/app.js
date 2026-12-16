@@ -45,6 +45,7 @@
   const FLIGHT_ABORT = Symbol('flight-abort');
 
   initBrowserNotifications();
+  initGlobalNotifications();
   initTotpQr();
   const pwaNav = initPwaNavigation();
   initPwa();
@@ -611,10 +612,218 @@
         }
         button.disabled = false;
         render();
+        document.dispatchEvent(new CustomEvent('pigeon-notifications-changed'));
       });
     });
 
     render();
+  }
+
+  // --- Notifiche globali --------------------------------------------------
+  // Su tutte le pagine dell'app, non solo in chat: interroga l'API delle
+  // attività quando la scheda/app è in secondo piano e mostra le notifiche
+  // tramite il service worker (necessario su Android/PWA installata).
+
+  const GLOBAL_NOTIFY_VISIBLE_MS = 15000;
+  const GLOBAL_NOTIFY_HIDDEN_MS = 10000;
+
+  function notifyText(message) {
+    if (message.sticker) {
+      const label = t('sticker.' + message.sticker);
+      const stickerText = label === 'sticker.' + message.sticker ? message.sticker : label;
+      return '🕊️ ' + stickerText;
+    }
+    const content = String(message.content || '').trim();
+    return content !== '' ? content : t('js.notification_empty');
+  }
+
+  function initGlobalNotifications() {
+    const urlMeta = document.querySelector('meta[name="pigeon-notifications-url"]');
+    if (!urlMeta || !urlMeta.content || !('Notification' in window)) {
+      return;
+    }
+    const url = urlMeta.content;
+    const notifyMessages = (document.querySelector('meta[name="pigeon-notify-messages"]') || {}).content !== '0';
+    const notifyPigeon = (document.querySelector('meta[name="pigeon-notify-pigeon"]') || {}).content !== '0';
+    const baseUri = document.baseURI;
+    const iconUrl = new URL('assets/icon-192.png', baseUri).href;
+
+    let sinceId = null;
+    let timer = null;
+    let polling = false;
+    let running = false;
+    let swRegistration = null;
+
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.getRegistration()
+        .then((reg) => {
+          if (reg) {
+            swRegistration = reg;
+          }
+        })
+        .catch(() => {});
+    }
+
+    async function getRegistration() {
+      if (swRegistration) {
+        return swRegistration;
+      }
+      if (!('serviceWorker' in navigator)) {
+        return null;
+      }
+      try {
+        const reg = await Promise.race([
+          navigator.serviceWorker.ready,
+          new Promise((resolve) => window.setTimeout(() => resolve(null), 2500)),
+        ]);
+        if (reg) {
+          swRegistration = reg;
+        }
+        return reg;
+      } catch (error) {
+        return null;
+      }
+    }
+
+    async function displayForChat(chatWith, list) {
+      const latest = list[list.length - 1];
+      const partner = String(chatWith || '');
+      const isPigeon = latest.is_pigeon === true;
+      const title = isPigeon ? t('js.pigeon_default') : partner;
+      let body = isPigeon
+        ? notifyText(latest)
+        : String(latest.author || partner) + ': ' + notifyText(latest);
+      if (list.length > 1) {
+        body += ' · ' + t('js.notification_more', { count: list.length - 1 });
+      }
+      const chatUrl = new URL('chat.php?with=' + encodeURIComponent(partner), baseUri).href;
+      const options = {
+        body,
+        tag: 'pigeon-chat-' + partner,
+        renotify: true,
+        icon: iconUrl,
+        badge: iconUrl,
+        data: { url: chatUrl, chatWith: partner },
+      };
+
+      const reg = await getRegistration();
+      if (reg && typeof reg.showNotification === 'function') {
+        try {
+          await reg.showNotification(title, options);
+          return;
+        } catch (error) {
+          // fallback sotto: alcuni ambienti non permettono showNotification
+        }
+      }
+      try {
+        const notification = new Notification(title, options);
+        notification.addEventListener('click', () => {
+          window.focus();
+          window.location.href = chatUrl;
+          notification.close();
+        });
+      } catch (error) {
+        // il browser non consente notifiche senza service worker
+      }
+    }
+
+    async function showNotifications(messages) {
+      const filtered = (messages || []).filter((message) => {
+        if (!message) {
+          return false;
+        }
+        return message.is_pigeon ? notifyPigeon : notifyMessages;
+      });
+      if (filtered.length === 0) {
+        return;
+      }
+      const grouped = new Map();
+      filtered.forEach((message) => {
+        const key = String(message.chat_with || '');
+        if (!grouped.has(key)) {
+          grouped.set(key, []);
+        }
+        grouped.get(key).push(message);
+      });
+      for (const [chatWith, list] of grouped) {
+        await displayForChat(chatWith, list);
+      }
+    }
+
+    function schedule() {
+      clearTimeout(timer);
+      if (!running) {
+        return;
+      }
+      const delay = document.visibilityState === 'hidden'
+        ? GLOBAL_NOTIFY_HIDDEN_MS
+        : GLOBAL_NOTIFY_VISIBLE_MS;
+      timer = window.setTimeout(() => poll(), delay);
+    }
+
+    async function poll() {
+      if (polling || !running) {
+        return;
+      }
+      if (Notification.permission !== 'granted') {
+        running = false;
+        clearTimeout(timer);
+        return;
+      }
+      polling = true;
+      try {
+        const query = sinceId === null
+          ? '?activity=1'
+          : '?activity=1&since_id=' + encodeURIComponent(String(sinceId));
+        const data = await apiRequest(url + query);
+        const latest = Number(data.latest_message_id) || 0;
+        if (sinceId === null) {
+          sinceId = latest;
+        } else {
+          const messages = Array.isArray(data.messages) ? data.messages : [];
+          if (latest > sinceId) {
+            sinceId = latest;
+          }
+          if (document.visibilityState === 'hidden' && messages.length > 0) {
+            await showNotifications(messages);
+          }
+        }
+      } catch (error) {
+        if (error && error.status === 401) {
+          running = false;
+          clearTimeout(timer);
+          return;
+        }
+      } finally {
+        polling = false;
+        schedule();
+      }
+    }
+
+    function start() {
+      if (running || Notification.permission !== 'granted') {
+        return;
+      }
+      running = true;
+      clearTimeout(timer);
+      poll();
+    }
+
+    function onVisibilityChange() {
+      if (Notification.permission !== 'granted') {
+        return;
+      }
+      if (!running) {
+        start();
+        return;
+      }
+      clearTimeout(timer);
+      poll();
+    }
+
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    document.addEventListener('pigeon-notifications-changed', start);
+    start();
   }
 
   // --- 2FA: codice QR -----------------------------------------------------
@@ -1731,7 +1940,7 @@
 
         const incoming = Array.isArray(data.messages) ? data.messages : [];
         if (hidden) {
-          notifyIncoming(incoming);
+          countIncoming(incoming);
         }
 
         if (lastId === 0 && Number(data.first_unread_id) > 0) {
@@ -1780,11 +1989,7 @@
       }
     }
 
-    function notifyIncoming(messages) {
-      if (!('Notification' in window) || Notification.permission !== 'granted') {
-        return;
-      }
-
+    function countIncoming(messages) {
       let notable = [];
       for (const message of messages) {
         if (!message) {
@@ -1811,26 +2016,6 @@
 
       unread += notable.length;
       updateUnreadTitle();
-
-      const latest = notable[notable.length - 1];
-      const title = latest.is_pigeon
-        ? (pigeonName || t('js.pigeon_default'))
-        : otherUser;
-      const body = latest.is_pigeon ? latest.content : latest.author + ': ' + latest.content;
-
-      try {
-        const notification = new Notification(title, {
-          body,
-          tag: 'pigeon-chat-' + otherUser,
-          renotify: true,
-        });
-        notification.addEventListener('click', () => {
-          window.focus();
-          notification.close();
-        });
-      } catch (error) {
-        // alcuni browser richiedono il service worker per notificare
-      }
     }
 
     function appendFormattedText(container, text) {

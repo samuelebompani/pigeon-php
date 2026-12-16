@@ -326,14 +326,18 @@ Tutte le azioni sono POST con token CSRF e validazione lato server.
 - La home mostra un badge accanto a ogni persona con messaggi non letti e aggiorna il titolo
   della scheda con il totale, ad esempio `(3) Nido comune · Pigeon`.
 - In chat, quando la scheda è visibile, i messaggi vengono segnati come letti mentre arrivano.
-- Se le notifiche del browser sono autorizzate, con la scheda in secondo piano il polling
-  continua ogni 10 secondi e mostra una notifica per i nuovi messaggi e per i versi del
-  piccione. Il click riporta la scheda in primo piano.
+- Se le notifiche del browser sono autorizzate, su qualsiasi pagina dell'app (home,
+  profilo, chat, admin) il polling delle attività continua in background ogni 10 secondi e
+  mostra una notifica per i nuovi messaggi e per i versi del piccione, raggruppati per
+  conversazione. Le notifiche usano il service worker (`registration.showNotification`),
+  necessario su Android e sulla PWA installata, con fallback a `new Notification` dove il
+  service worker non è disponibile.
+- Il click sulla notifica apre o riporta in primo piano la chat corrispondente.
 - Le notifiche si attivano dal pulsante 🔔 (home/chat) o dalla sezione Notifiche del profilo.
   Servono un browser compatibile e il permesso esplicito: senza permesso il polling si ferma
   quando la scheda è nascosta.
-- Non c'è Web Push: con l'app installata chiusa non arrivano notifiche. È una scelta
-  compatibile con hosting condiviso e senza servizi push esterni.
+- Non c'è Web Push: con l'app installata chiusa completamente non arrivano notifiche. È una
+  scelta compatibile con hosting condiviso e senza servizi push esterni.
 - Le preferenze *Avvisami dei nuovi messaggi* e *Avvisami quando il piccione tuba* si
   gestiscono dal profilo e valgono per il polling in background.
 

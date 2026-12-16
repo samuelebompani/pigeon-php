@@ -18,6 +18,12 @@
   <link rel="manifest" href="<?= e(url('manifest.php')) ?>">
   <meta name="pigeon-sw" content="<?= e(url('sw.js')) ?>">
   <meta name="pigeon-home" content="<?= e(url('index.php')) ?>">
+  <?php $pigeonHeaderUser = current_user(); ?>
+  <?php if ($pigeonHeaderUser !== null): ?>
+  <meta name="pigeon-notifications-url" content="<?= e(url('api/notifications.php')) ?>">
+  <meta name="pigeon-notify-messages" content="<?= (int) ($pigeonHeaderUser['notify_messages'] ?? 1) ?>">
+  <meta name="pigeon-notify-pigeon" content="<?= (int) ($pigeonHeaderUser['notify_pigeon'] ?? 1) ?>">
+  <?php endif; ?>
   <link rel="stylesheet" href="<?= e(url('assets/style.css')) ?>">
   <link rel="icon" type="image/svg+xml" href="<?= e(url('assets/favicon.svg')) ?>">
   <link rel="icon" type="image/png" sizes="32x32" href="<?= e(url('assets/favicon-32.png')) ?>">

@@ -519,6 +519,8 @@ return [
     'js.notifications_pending' => 'Notifiche non ancora autorizzate.',
     'js.notifications_active' => 'Notifiche del browser attive.',
     'js.notifications_blocked' => 'Notifiche bloccate: riattivale dalle impostazioni del browser.',
+    'js.notification_empty' => 'Nuovo messaggio',
+    'js.notification_more' => 'e altri :count',
     'js.qr_default_label' => 'Codice QR per il secondo fattore',
     'js.pigeon_default' => 'Il piccione',
     'js.you' => 'tu',
