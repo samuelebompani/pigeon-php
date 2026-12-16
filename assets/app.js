@@ -1415,6 +1415,12 @@
       return;
     }
 
+    // Niente banner su login/registrazione: la pagina auth non ha la topbar
+    // e il prompt di installazione resta comunque raggiungibile dalla home.
+    if (!document.querySelector('.topbar')) {
+      return;
+    }
+
     let deferredPrompt = null;
     let banner = null;
     let bannerMode = null;
@@ -1439,10 +1445,15 @@
       box.setAttribute('role', 'region');
       box.setAttribute('aria-label', t('js.install_aria'));
 
-      const icon = el('span', 'install-prompt-icon');
+      const icon = el('img', 'install-prompt-icon');
+      icon.src = new URL('assets/icon-192.png', document.baseURI).href;
+      icon.alt = '';
+      icon.width = 28;
+      icon.height = 28;
       icon.setAttribute('aria-hidden', 'true');
-      icon.textContent = '📲';
 
+      const copy = el('div', 'install-prompt-copy');
+      const heading = el('strong', 'install-prompt-title', t('js.install_aria'));
       const text = el('p', 'install-prompt-text');
       if (mode === 'prompt') {
         text.textContent = t('js.install_prompt');
@@ -1451,6 +1462,7 @@
       } else {
         text.textContent = t('js.install_manual');
       }
+      copy.append(heading, text);
 
       const actions = el('div', 'install-prompt-actions');
 
@@ -1486,7 +1498,7 @@
       });
       actions.appendChild(close);
 
-      box.append(icon, text, actions);
+      box.append(icon, copy, actions);
 
       const topbar = document.querySelector('.topbar');
       if (topbar && topbar.parentNode) {
