@@ -1,0 +1,30 @@
+name: pigeon
+
+services:
+  db:
+    image: mysql:8.0
+    container_name: pigeon-db
+    restart: unless-stopped
+    ports:
+      - "${PIGEON_DB_PORT:-3307}:3306"
+    environment:
+      MYSQL_DATABASE: ${PIGEON_DB_NAME:-pigeon}
+      MYSQL_USER: ${PIGEON_DB_USER:-pigeon}
+      MYSQL_PASSWORD: ${PIGEON_DB_PASSWORD:-pigeon}
+      MYSQL_ROOT_PASSWORD: ${PIGEON_DB_ROOT_PASSWORD:-root}
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_unicode_ci
+    volumes:
+      - db_data:/var/lib/mysql
+      # Importato automaticamente solo al primo avvio (volume vuoto).
+      - ./schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -u root -p\"$$MYSQL_ROOT_PASSWORD\" --silent"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 20s
+
+volumes:
+  db_data:

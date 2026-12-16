@@ -1,0 +1,25 @@
+Options -Indexes
+
+# File che non devono mai essere serviti dal web
+<FilesMatch "^(config\.php|schema\.sql|README\.md|\.env|\.gitignore)$">
+  Require all denied
+</FilesMatch>
+
+<FilesMatch "\.sql$">
+  Require all denied
+</FilesMatch>
+
+<IfModule mod_headers.c>
+  Header set X-Content-Type-Options "nosniff"
+  Header set Referrer-Policy "same-origin"
+  Header set X-Frame-Options "DENY"
+  Header set X-Robots-Tag "noindex, nofollow, noarchive"
+  Header unset X-Powered-By
+</IfModule>
+
+# Forzare HTTPS in produzione: decommentare dopo aver attivato il certificato.
+# <IfModule mod_rewrite.c>
+#   RewriteEngine On
+#   RewriteCond %{HTTPS} !=on
+#   RewriteRule ^ https://%{HTTP_HOST}%{REQUEST_URI} [L,R=301]
+# </IfModule>

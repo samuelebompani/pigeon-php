@@ -1,0 +1,3147 @@
+(() => {
+  'use strict';
+
+  const CHAT_POLL_MS = 2500;
+  const CHAT_HIDDEN_POLL_MS = 10000;
+  const HOME_POLL_MS = 15000;
+  const MAX_BACKOFF_MS = 30000;
+  const i18nMeta = document.querySelector('meta[name="pigeon-i18n"]');
+  let I18N = { locale: 'it', strings: {} };
+  try {
+    if (i18nMeta && i18nMeta.content) {
+      const parsed = JSON.parse(i18nMeta.content);
+      if (parsed && typeof parsed === 'object') {
+        I18N = {
+          locale: parsed.locale === 'en' ? 'en' : 'it',
+          strings: parsed.strings && typeof parsed.strings === 'object' ? parsed.strings : {},
+        };
+      }
+    }
+  } catch (error) {
+    // Se il payload non è leggibile restano le chiavi come fallback.
+  }
+  const LOCALE = I18N.locale;
+  const TIME_LOCALE = LOCALE === 'en' ? 'en-GB' : 'it-IT';
+
+  function t(key, params = {}) {
+    const strings = I18N.strings;
+    let text = Object.prototype.hasOwnProperty.call(strings, key) ? strings[key] : key;
+    Object.keys(params).forEach((name) => {
+      text = text.split(':' + name).join(String(params[name]));
+    });
+    return text;
+  }
+
+  const PERSONALITIES = {
+    grumpy: t('pigeon.personality_grumpy'),
+    affectionate: t('pigeon.personality_affectionate'),
+    chaotic: t('pigeon.personality_chaotic'),
+    lazy: t('pigeon.personality_lazy'),
+    dramatic: t('pigeon.personality_dramatic'),
+  };
+
+  const lottieStages = new WeakMap();
+  const reduceMotionQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
+  const FLIGHT_ABORT = Symbol('flight-abort');
+
+  initBrowserNotifications();
+  initTotpQr();
+  initPigeonFlight();
+  initStaticPigeonLotties();
+
+  const chat = document.querySelector('[data-chat]');
+  const home = document.querySelector('[data-home]');
+  if (chat) {
+    initChat(chat);
+  }
+  if (home) {
+    initHome(home);
+  }
+
+  // --- Utility ------------------------------------------------------------
+
+  function el(tag, className, text) {
+    const node = document.createElement(tag);
+    if (className) {
+      node.className = className;
+    }
+    if (text !== undefined) {
+      node.textContent = text;
+    }
+    return node;
+  }
+
+  function pigeonHungerBand(hunger) {
+    return hunger >= 80 ? 'desperate' : hunger >= 40 ? 'hungry' : 'content';
+  }
+
+  function buildPigeonArt(className, options = {}) {
+    const wrapper = el('span', className);
+    wrapper.classList.add('pigeon-stage');
+
+    if (options.personality) {
+      wrapper.classList.add('pigeon--' + options.personality);
+    }
+    if (Number.isFinite(options.hunger)) {
+      wrapper.classList.add('pigeon--' + pigeonHungerBand(options.hunger));
+    }
+
+    const template = document.querySelector(options.egg
+      ? 'template[data-pigeon-egg-template]'
+      : 'template[data-pigeon-art-template]');
+    const source = template && template.content.firstElementChild;
+
+    if (source) {
+      wrapper.appendChild(source.cloneNode(true));
+    } else {
+      wrapper.textContent = options.egg ? '🥚' : '🕊️';
+    }
+
+    return wrapper;
+  }
+
+  function buildDovecote(className) {
+    const wrapper = el('span', className);
+    const template = document.querySelector('template[data-pigeon-dovecote-template]');
+    const source = template && template.content.firstElementChild;
+
+    if (source) {
+      wrapper.appendChild(source.cloneNode(true));
+    } else {
+      wrapper.textContent = '🏠';
+    }
+
+    return wrapper;
+  }
+
+  function buildDovecoteBadge() {
+    const badge = buildDovecote('pigeon-strip-dovecote is-static');
+    badge.setAttribute('aria-hidden', 'true');
+    return badge;
+  }
+
+  // --- Lottie (Pip) -------------------------------------------------------
+
+  function lottieAnimationSrc(host, animation) {
+    const base = host.dataset.lottieBase || '';
+    if (base !== '') {
+      return base + 'pip-' + animation + '.json';
+    }
+    const current = host.dataset.lottieSrc || '';
+    if (current !== '') {
+      return current.replace(/[^/]+$/, 'pip-' + animation + '.json');
+    }
+    return '';
+  }
+
+  function pigeonLottieHost(stage) {
+    if (!stage) {
+      return null;
+    }
+    return stage.matches('[data-pigeon-lottie]')
+      ? stage
+      : stage.querySelector('[data-pigeon-lottie]');
+  }
+
+  /**
+   * Ogni piccione ha più livelli Lottie sovrapposti, uno per animazione.
+   * I livelli restano caricati e si scambiano in dissolvenza: così non si
+   * distrugge e ricrea il canvas a ogni cambio (era la causa dei lampeggi).
+   */
+  function getLottieStage(host) {
+    let stage = lottieStages.get(host);
+    if (!stage) {
+      stage = {
+        host,
+        layers: new Map(),
+        active: null,
+        pending: null,
+        autoplay: true,
+      };
+      lottieStages.set(host, stage);
+    }
+    return stage;
+  }
+
+  function applyLottieLayerOptions(layer, options = {}) {
+    const animation = layer && layer.animation;
+    if (!animation) {
+      return;
+    }
+    if (options.loop !== undefined && 'loop' in animation) {
+      animation.loop = options.loop !== false;
+    }
+    if (Number.isFinite(options.speed) && options.speed > 0
+      && typeof animation.setSpeed === 'function') {
+      animation.setSpeed(options.speed);
+    }
+  }
+
+  function ensurePigeonLottieLayer(host, animationName, options = {}) {
+    if (!host || !window.lottie || reduceMotionQuery.matches) {
+      return null;
+    }
+
+    const stage = getLottieStage(host);
+    let layer = stage.layers.get(animationName);
+    if (layer) {
+      applyLottieLayerOptions(layer, options);
+      return layer;
+    }
+
+    let container = null;
+    if (stage.layers.size === 0) {
+      container = host.querySelector('[data-lottie-canvas]');
+    }
+    if (!container) {
+      container = document.createElement('span');
+      container.className = 'pigeon-lottie-canvas';
+      container.setAttribute('data-lottie-canvas', '');
+      host.appendChild(container);
+    }
+    container.dataset.lottieLayer = animationName;
+
+    const source = lottieAnimationSrc(host, animationName);
+    if (source === '') {
+      return null;
+    }
+
+    let animation = null;
+    try {
+      animation = window.lottie.loadAnimation({
+        container,
+        renderer: 'svg',
+        loop: options.loop !== false,
+        autoplay: false,
+        path: source,
+        rendererSettings: {
+          preserveAspectRatio: 'xMidYMid meet',
+          progressiveLoad: true,
+        },
+      });
+    } catch (error) {
+      return null;
+    }
+
+    layer = {
+      name: animationName,
+      container,
+      animation,
+      ready: false,
+    };
+    stage.layers.set(animationName, layer);
+    applyLottieLayerOptions(layer, options);
+
+    const markReady = () => {
+      layer.ready = true;
+      host.classList.add('is-lottie-ready');
+      if (stage.pending === animationName) {
+        activatePigeonLottieLayer(stage, animationName);
+      }
+    };
+    const markFailed = () => {
+      const anyReady = Array.from(stage.layers.values()).some((item) => item.ready);
+      if (!anyReady) {
+        host.classList.remove('is-lottie-ready');
+      }
+    };
+
+    animation.addEventListener('DOMLoaded', markReady);
+    animation.addEventListener('data_failed', markFailed);
+    if (animation.isLoaded) {
+      markReady();
+    }
+    return layer;
+  }
+
+  function activatePigeonLottieLayer(stage, animationName) {
+    const target = stage.layers.get(animationName);
+    if (!target) {
+      return;
+    }
+    stage.active = animationName;
+
+    stage.layers.forEach((layer) => {
+      if (layer === target) {
+        layer.container.classList.add('is-active');
+        if (!layer.ready || !stage.autoplay) {
+          return;
+        }
+        try {
+          layer.animation.play();
+        } catch (error) {
+          // Ignora: animazione non ancora disponibile.
+        }
+        return;
+      }
+
+      layer.container.classList.remove('is-active');
+      try {
+        layer.animation.pause();
+      } catch (error) {
+        // Ignora: animazione già conclusa.
+      }
+    });
+  }
+
+  function initPigeonLottie(host, options = {}) {
+    if (!host || !window.lottie || reduceMotionQuery.matches) {
+      return null;
+    }
+
+    const animationName = host.dataset.lottieAnimation || 'idle';
+    const layer = ensurePigeonLottieLayer(host, animationName, options);
+    if (!layer) {
+      return null;
+    }
+
+    const stage = getLottieStage(host);
+    stage.autoplay = options.autoplay !== false;
+    stage.pending = animationName;
+    if (layer.ready) {
+      activatePigeonLottieLayer(stage, animationName);
+    }
+    return layer.animation;
+  }
+
+  function initStaticPigeonLotties() {
+    document.querySelectorAll('[data-pigeon-lottie]').forEach((host) => {
+      initPigeonLottie(host);
+    });
+  }
+
+  function preloadPigeonLottie(stage, names) {
+    const host = pigeonLottieHost(stage);
+    if (!host || !host.isConnected || !window.lottie || reduceMotionQuery.matches) {
+      return;
+    }
+    const lottieStage = getLottieStage(host);
+    names.forEach((name) => {
+      if (!lottieStage.layers.has(name)) {
+        ensurePigeonLottieLayer(host, name, { loop: true, autoplay: false });
+      }
+    });
+  }
+
+  function setPigeonLottieAnimation(stage, animationName, options = {}) {
+    const host = pigeonLottieHost(stage);
+    if (!host) {
+      return null;
+    }
+
+    host.dataset.lottieAnimation = animationName;
+    host.dataset.lottieSrc = lottieAnimationSrc(host, animationName);
+
+    const lottieStage = getLottieStage(host);
+    lottieStage.autoplay = options.autoplay !== false;
+    lottieStage.pending = animationName;
+
+    const layer = ensurePigeonLottieLayer(host, animationName, options);
+    if (!layer) {
+      return null;
+    }
+    if (layer.ready) {
+      activatePigeonLottieLayer(lottieStage, animationName);
+    }
+    return layer.animation;
+  }
+
+  function setPigeonLottiePlaying(stage, playing) {
+    const host = pigeonLottieHost(stage);
+    if (!host) {
+      return;
+    }
+
+    const lottieStage = getLottieStage(host);
+    lottieStage.autoplay = !!playing;
+    const layer = lottieStage.active
+      ? lottieStage.layers.get(lottieStage.active)
+      : null;
+    if (!layer || !layer.ready) {
+      return;
+    }
+
+    try {
+      if (playing) {
+        layer.animation.play();
+      } else {
+        layer.animation.pause();
+      }
+    } catch (error) {
+      // Ignora: animazione già conclusa.
+    }
+  }
+
+  /**
+   * `pip-turn` è un giro completo di 360°: la prima metà (frame 0 → 96) porta
+   * il piccione dal profilo destro a quello sinistro. La riproduciamo una sola
+   * volta, specchiata se il piccione sta già guardando a sinistra, così da
+   * ottenere un vero cambio di direzione visibile.
+   */
+  function playPigeonTurnOnce(stage, options = {}) {
+    return new Promise((resolve) => {
+      if (!stage || !window.lottie || reduceMotionQuery.matches) {
+        resolve(false);
+        return;
+      }
+      const host = pigeonLottieHost(stage);
+      if (!host || !host.dataset.lottieSrc) {
+        resolve(false);
+        return;
+      }
+
+      const speed = Number.isFinite(options.speed) && options.speed > 0
+        ? options.speed
+        : 2.4;
+      const animation = setPigeonLottieAnimation(stage, 'turn', {
+        loop: false,
+        autoplay: false,
+        speed,
+      });
+      if (!animation) {
+        resolve(false);
+        return;
+      }
+
+      const endFrame = 96;
+      let settled = false;
+      let loadTimer = null;
+      let playTimer = null;
+
+      const finish = (played) => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        window.clearTimeout(loadTimer);
+        window.clearTimeout(playTimer);
+        animation.removeEventListener('enterFrame', onFrame);
+        animation.removeEventListener('complete', onComplete);
+        animation.removeEventListener('data_failed', onFailed);
+        animation.removeEventListener('DOMLoaded', start);
+        if (played) {
+          try {
+            animation.pause();
+          } catch (error) {
+            // Ignora: l'animazione potrebbe essere già stata distrutta.
+          }
+        }
+        resolve(played);
+      };
+
+      const onFrame = () => {
+        if (animation.currentFrame >= endFrame - 0.5) {
+          finish(true);
+        }
+      };
+      const onComplete = () => finish(true);
+      const onFailed = () => finish(false);
+
+      const start = () => {
+        if (settled) {
+          return;
+        }
+        window.clearTimeout(loadTimer);
+        if (document.visibilityState === 'hidden') {
+          finish(false);
+          return;
+        }
+        try {
+          animation.goToAndStop(0, true);
+          animation.playSegments([0, endFrame], true);
+        } catch (error) {
+          finish(false);
+          return;
+        }
+        playTimer = window.setTimeout(
+          () => finish(true),
+          Math.round(1600 / speed) + 500
+        );
+      };
+
+      animation.addEventListener('enterFrame', onFrame);
+      animation.addEventListener('complete', onComplete);
+      animation.addEventListener('data_failed', onFailed);
+      loadTimer = window.setTimeout(() => finish(false), 1600);
+      if (animation.isLoaded) {
+        start();
+      } else {
+        animation.addEventListener('DOMLoaded', start, { once: true });
+      }
+    });
+  }
+
+  function buildPigeonLottie(className, animationName, options = {}) {
+    const template = document.querySelector('template[data-pigeon-lottie-template]');
+    if (!template || !window.lottie || reduceMotionQuery.matches) {
+      return buildPigeonArt(className, options);
+    }
+
+    const wrapper = el('span', className);
+    wrapper.classList.add('pigeon-stage');
+    if (options.personality) {
+      wrapper.classList.add('pigeon--' + options.personality);
+    }
+    if (Number.isFinite(options.hunger)) {
+      wrapper.classList.add('pigeon--' + pigeonHungerBand(options.hunger));
+    }
+
+    const source = template.content.firstElementChild;
+    if (!source) {
+      return buildPigeonArt(className, options);
+    }
+
+    const art = source.cloneNode(true);
+    art.dataset.lottieAnimation = animationName;
+    art.dataset.lottieSrc = lottieAnimationSrc(art, animationName);
+    wrapper.appendChild(art);
+    initPigeonLottie(art);
+    return wrapper;
+  }
+
+  function formatTime(iso) {
+    const date = new Date(iso);
+    if (Number.isNaN(date.getTime())) {
+      return '';
+    }
+    return date.toLocaleTimeString(TIME_LOCALE, { hour: '2-digit', minute: '2-digit' });
+  }
+
+  async function apiRequest(url, options = {}) {
+    const init = {
+      method: options.method || 'GET',
+      credentials: 'same-origin',
+      headers: { Accept: 'application/json' },
+    };
+
+    if (options.body !== undefined) {
+      init.method = 'POST';
+      init.headers['Content-Type'] = 'application/json';
+      if (options.csrf) {
+        init.headers['X-CSRF-Token'] = options.csrf;
+      }
+      init.body = JSON.stringify(options.body);
+    }
+
+    let response;
+    try {
+      response = await fetch(url, init);
+    } catch (networkError) {
+      const error = new Error(t('js.connection_lost'));
+      error.network = true;
+      throw error;
+    }
+
+    let data = null;
+    try {
+      data = await response.json();
+    } catch (parseError) {
+      data = null;
+    }
+
+    if (!response.ok) {
+      const error = new Error(
+        data && data.error ? data.error : t('js.server_error', { status: response.status })
+      );
+      error.status = response.status;
+      throw error;
+    }
+
+    return data || {};
+  }
+
+  // --- Notifiche del browser ----------------------------------------------
+
+  function initBrowserNotifications() {
+    const buttons = Array.from(document.querySelectorAll('[data-enable-notifications]'));
+    const status = document.querySelector('[data-notify-status]');
+    const dot = document.querySelector('[data-notify-state]');
+    if (buttons.length === 0 && !status && !dot) {
+      return;
+    }
+
+    if (!('Notification' in window)) {
+      if (status) {
+        status.textContent = t('js.notifications_unsupported');
+      }
+      if (dot) {
+        dot.dataset.state = 'off';
+      }
+      buttons.forEach((button) => {
+        button.hidden = true;
+      });
+      return;
+    }
+
+    const render = () => {
+      let text = t('js.notifications_pending');
+      let state = 'pending';
+      let showButtons = true;
+
+      if (Notification.permission === 'granted') {
+        text = t('js.notifications_active');
+        state = 'on';
+        showButtons = false;
+      } else if (Notification.permission === 'denied') {
+        text = t('js.notifications_blocked');
+        state = 'off';
+        showButtons = false;
+      }
+
+      if (status) {
+        status.textContent = text;
+      }
+      if (dot) {
+        dot.dataset.state = state;
+      }
+      buttons.forEach((button) => {
+        button.hidden = !showButtons;
+      });
+    };
+
+    buttons.forEach((button) => {
+      button.addEventListener('click', async () => {
+        button.disabled = true;
+        try {
+          await Notification.requestPermission();
+        } catch (error) {
+          // il browser può rifiutare la richiesta senza mostrare un prompt
+        }
+        button.disabled = false;
+        render();
+      });
+    });
+
+    render();
+  }
+
+  // --- 2FA: codice QR -----------------------------------------------------
+
+  function initTotpQr() {
+    const root = document.querySelector('[data-totp-uri]');
+    if (!root) {
+      return;
+    }
+
+    const frame = root.querySelector('[data-totp-qr]');
+    const uri = root.dataset.totpUri || '';
+    if (!frame || uri === '' || typeof window.qrcode !== 'function') {
+      return;
+    }
+
+    try {
+      const qr = window.qrcode(0, 'M');
+      qr.addData(uri);
+      qr.make();
+      const label = root.dataset.totpLabel || t('js.qr_default_label');
+      frame.innerHTML = qr.createSvgTag({
+        cellSize: 4,
+        margin: 0,
+        scalable: true,
+        alt: label,
+        title: label,
+      });
+      root.dataset.qrState = 'ready';
+    } catch (error) {
+      // La chiave testuale resta visibile come alternativa.
+      root.dataset.qrState = 'error';
+    }
+  }
+
+  // --- Nido: il piccione vola --------------------------------------------
+
+  function initPigeonFlight() {
+    const hero = document.querySelector('[data-pigeon-flight]');
+    const bird = hero && hero.querySelector('[data-pigeon-avatar]');
+    const button = hero && hero.querySelector('[data-pigeon-fly]');
+    if (!hero || !bird || !button) {
+      return;
+    }
+
+    const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+    const lottieHost = bird.querySelector('[data-pigeon-lottie]');
+    const idleAnimation = lottieHost
+      ? (lottieHost.dataset.lottieAnimation || 'idle')
+      : 'idle';
+    initPigeonLottie(lottieHost);
+
+    let flying = false;
+    let autoTimer = null;
+
+    function finishFlight() {
+      bird.classList.remove('is-flying');
+      if (lottieHost) {
+        setPigeonLottieAnimation(bird, idleAnimation);
+      }
+      button.disabled = false;
+      flying = false;
+    }
+
+    function fly() {
+      if (flying || document.visibilityState === 'hidden') {
+        return;
+      }
+
+      flying = true;
+      button.disabled = true;
+      bird.classList.add('is-flying');
+      if (lottieHost && !reduceMotion.matches) {
+        setPigeonLottieAnimation(bird, 'fly');
+      }
+
+      if (typeof bird.animate !== 'function') {
+        window.setTimeout(finishFlight, 900);
+        return;
+      }
+
+      if (reduceMotion.matches) {
+        const hop = bird.animate([
+          { transform: 'translateY(0)' },
+          { transform: 'translateY(-8px)' },
+          { transform: 'translateY(0)' },
+        ], { duration: 1100, easing: 'ease-in-out' });
+        hop.addEventListener('finish', finishFlight);
+        hop.addEventListener('cancel', finishFlight);
+        return;
+      }
+
+      const heroRect = hero.getBoundingClientRect();
+      const birdRect = bird.getBoundingClientRect();
+      const travelX = Math.min(
+        heroRect.width * 0.42,
+        Math.max(0, heroRect.right - birdRect.right - 10)
+      );
+      const up = Math.min(58, Math.max(0, birdRect.top - 8));
+      const down = Math.min(32, Math.max(0, heroRect.bottom - birdRect.bottom - 6));
+
+      // Il piccione sale sopra la scheda, attraversa il nido in alto e torna
+      // al posatoio: così non copre nome e personalità durante il volo.
+      const flight = bird.animate([
+        { transform: 'translate(0, 0) rotate(0deg) scale(1)' },
+        {
+          transform: 'translate(' + (travelX * 0.08) + 'px, ' + (-up) + 'px) rotate(-12deg) scale(0.92)',
+          offset: 0.14,
+        },
+        {
+          transform: 'translate(' + (travelX * 0.5) + 'px, ' + (-up) + 'px) rotate(-4deg) scale(0.9)',
+          offset: 0.32,
+        },
+        {
+          transform: 'translate(' + travelX + 'px, ' + (-up * 0.35) + 'px) rotate(9deg) scale(0.94)',
+          offset: 0.5,
+        },
+        {
+          transform: 'translate(' + (travelX * 0.75) + 'px, ' + down + 'px) rotate(6deg) scale(0.96)',
+          offset: 0.68,
+        },
+        {
+          transform: 'translate(' + (travelX * 0.3) + 'px, ' + (-up * 0.55) + 'px) rotate(-6deg) scale(0.98)',
+          offset: 0.84,
+        },
+        { transform: 'translate(0, 0) rotate(0deg) scale(1)' },
+      ], {
+        duration: 6800,
+        easing: 'ease-in-out',
+      });
+      flight.addEventListener('finish', finishFlight);
+      flight.addEventListener('cancel', finishFlight);
+    }
+
+    function scheduleAutoFlight() {
+      window.clearTimeout(autoTimer);
+      if (reduceMotion.matches) {
+        return;
+      }
+      autoTimer = window.setTimeout(() => {
+        fly();
+        scheduleAutoFlight();
+      }, 45000 + Math.random() * 20000);
+    }
+
+    button.addEventListener('click', fly);
+
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') {
+        scheduleAutoFlight();
+      } else {
+        window.clearTimeout(autoTimer);
+      }
+    });
+
+    scheduleAutoFlight();
+  }
+
+  // --- Home: badge non letti ---------------------------------------------
+
+  function initHome(root) {
+    const url = root.dataset.notificationsUrl;
+    const baseTitle = document.title;
+    let timer = null;
+    let polling = false;
+    let stopped = false;
+
+    function updateBadges(chats) {
+      const counts = {};
+      let total = 0;
+      (chats || []).forEach((chat) => {
+        counts[chat.username] = chat.unread;
+        total += chat.unread;
+      });
+
+      document.querySelectorAll('[data-unread-for]').forEach((badge) => {
+        const count = counts[badge.dataset.unreadFor] || 0;
+        badge.textContent = String(count);
+        badge.hidden = count === 0;
+      });
+
+      document.title = total > 0 ? '(' + total + ') ' + baseTitle : baseTitle;
+    }
+
+    async function poll() {
+      if (polling || stopped) {
+        return;
+      }
+      polling = true;
+      try {
+        const data = await apiRequest(url);
+        updateBadges(data.chats);
+      } catch (error) {
+        if (error.status === 401) {
+          window.location.reload();
+          return;
+        }
+      } finally {
+        polling = false;
+        if (!stopped) {
+          clearTimeout(timer);
+          timer = setTimeout(poll, HOME_POLL_MS);
+        }
+      }
+    }
+
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'hidden') {
+        stopped = true;
+        clearTimeout(timer);
+      } else {
+        stopped = false;
+        clearTimeout(timer);
+        poll();
+      }
+    });
+
+    if (document.visibilityState !== 'hidden') {
+      poll();
+    } else {
+      stopped = true;
+    }
+  }
+
+  // --- Chat ---------------------------------------------------------------
+
+  function initChat(root) {
+    const me = root.dataset.me;
+    const meEmoji = root.dataset.meEmoji || '🕊️';
+    const meColor = root.dataset.meColor || 'amber';
+    const otherUser = root.dataset.with;
+    const otherEmoji = root.dataset.otherEmoji || '📜';
+    const otherColor = root.dataset.otherColor || 'slate';
+    const csrf = root.dataset.csrf;
+    const messagesUrl = root.dataset.messagesUrl;
+    const typingUrl = root.dataset.typingUrl || '';
+    const pigeonUrl = root.dataset.pigeonUrl;
+    const nidoUrl = root.dataset.nidoUrl;
+    const chatUrl = root.dataset.chatUrl || '';
+    const focusId = parseInt(root.dataset.focusId || '0', 10) || 0;
+    const editWindowMs = (parseInt(root.dataset.editWindow || '900', 10) || 900) * 1000;
+    const loginUrl = root.dataset.loginUrl || 'login.php';
+    const notifyMessages = root.dataset.notifyMessages === '1';
+    const notifyPigeon = root.dataset.notifyPigeon === '1';
+    const baseTitle = document.title;
+    const bootTime = Date.now();
+
+    const messagesEl = root.querySelector('[data-messages]');
+    const panelEl = root.querySelector('[data-pigeon-panel]');
+    const flightLayer = root.querySelector('[data-chat-flight]');
+    const form = root.querySelector('[data-composer]');
+    const input = form.querySelector('input[name="content"]');
+    const submitBtn = form.querySelector('button[type="submit"]');
+    const noteEl = root.querySelector('[data-chat-note]');
+    const headSubEl = root.querySelector('.chat-head-sub');
+    const defaultHeadSub = headSubEl ? headSubEl.textContent : '';
+    const searchToggle = root.querySelector('[data-toggle-search]');
+    const searchPanel = root.querySelector('[data-chat-search]');
+    const searchForm = root.querySelector('[data-chat-search-form]');
+    const searchInput = root.querySelector('#chat-search-input');
+    const searchResultsEl = root.querySelector('[data-chat-search-results]');
+    const closeSearchBtn = root.querySelector('[data-close-search]');
+    const composerContext = root.querySelector('[data-composer-context]');
+    const composerContextLabel = root.querySelector('[data-composer-context-label]');
+    const composerContextCancel = root.querySelector('[data-composer-context-cancel]');
+    const defaultSubmitLabel = submitBtn.textContent;
+    const REACTION_EMOJIS = ['❤️', '😂', '😮', '😢', '👍', '🐦'];
+    const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+    const defaultPlaceholder = input.placeholder;
+    let chatStatus = root.dataset.chatStatus || 'none';
+    let chatCanSend = !input.disabled;
+
+    function applyChatState(chat) {
+      if (!chat) {
+        return;
+      }
+      chatCanSend = chat.can_send === true;
+      input.disabled = !chatCanSend;
+      submitBtn.disabled = !chatCanSend;
+      form.classList.toggle('is-disabled', !chatCanSend);
+      if (chatCanSend) {
+        input.placeholder = defaultPlaceholder;
+      } else if (chat.send_block_reason) {
+        input.placeholder = chat.send_block_reason;
+      }
+    }
+
+    let lastId = 0;
+    let pollTimer = null;
+    let polling = false;
+    let paused = true;
+    let backoff = 0;
+    let immediate = false;
+    let lastPigeonSignature = '';
+    let pigeonName = '';
+    let unread = 0;
+    let initialLoadDone = false;
+    let lastPigeonData = null;
+    let flightPigeon = null;
+    let flightPigeonKey = '';
+    let flying = false;
+    let autoFlightTimer = null;
+    let autoFlights = 0;
+    let activeFlight = null;
+    let flightFacing = 1;
+    let lastFlightPattern = '';
+    let pendingFlightRequest = false;
+    let lastSync = '';
+    let partnerReadId = 0;
+    let partnerReadsEnabled = false;
+    let partnerTyping = false;
+    let replyTarget = null;
+    let editingMessage = null;
+    let editDraftBefore = '';
+    let focusUsed = false;
+    let activePicker = null;
+    let lastTypingSentAt = 0;
+    let typingStopTimer = null;
+    let searchDebounce = null;
+    const pendingActions = new Set();
+    const messageCache = new Map();
+    const seen = new Set();
+    const CHAT_PERCH_SCALE = 0.55;
+    const draftKey = 'pigeon-draft:' + otherUser;
+
+    function showNote(message) {
+      noteEl.textContent = message;
+      noteEl.hidden = false;
+    }
+
+    function hideNote() {
+      if (!noteEl.hidden) {
+        noteEl.hidden = true;
+        noteEl.textContent = '';
+      }
+    }
+
+    function goToLogin() {
+      window.location.href = loginUrl;
+    }
+
+    function canPollHidden() {
+      return ('Notification' in window)
+        && Notification.permission === 'granted'
+        && (notifyMessages || notifyPigeon);
+    }
+
+    function updateUnreadTitle() {
+      document.title = unread > 0 ? '(' + unread + ') ' + baseTitle : baseTitle;
+    }
+
+    function schedule(delay) {
+      clearTimeout(pollTimer);
+      pollTimer = setTimeout(poll, delay);
+    }
+
+    function pollNow() {
+      immediate = true;
+      clearTimeout(pollTimer);
+      if (!polling && !paused) {
+        poll();
+      }
+    }
+
+    function stopPolling() {
+      paused = true;
+      clearTimeout(pollTimer);
+    }
+
+    function startPolling() {
+      paused = false;
+      pollNow();
+    }
+
+    async function poll() {
+      if (polling || paused) {
+        return;
+      }
+      polling = true;
+      const hidden = document.visibilityState === 'hidden';
+
+      try {
+        const url = messagesUrl
+          + '?with=' + encodeURIComponent(otherUser)
+          + '&since_id=' + encodeURIComponent(String(lastId))
+          + (hidden ? '' : '&mark_read=1')
+          + (lastSync !== '' && lastId > 0 ? '&since_change=' + encodeURIComponent(lastSync) : '')
+          + (!focusUsed && focusId > 0 && lastId === 0 ? '&around_id=' + encodeURIComponent(String(focusId)) : '');
+
+        const data = await apiRequest(url);
+        const nextStatus = data.chat && data.chat.status
+          ? String(data.chat.status)
+          : chatStatus;
+        if (nextStatus !== chatStatus) {
+          window.location.reload();
+          return;
+        }
+        applyChatState(data.chat);
+
+        if (typeof data.sync_at === 'string' && data.sync_at !== '') {
+          lastSync = data.sync_at;
+        }
+
+        const loading = messagesEl.querySelector('.messages-loading');
+        if (loading) {
+          loading.remove();
+        }
+
+        const incoming = Array.isArray(data.messages) ? data.messages : [];
+        if (hidden) {
+          notifyIncoming(incoming);
+        }
+
+        appendMessages(incoming);
+        focusUsed = true;
+        if (Array.isArray(data.changes)) {
+          data.changes.forEach((message) => updateMessage(message));
+        }
+        updateReceipts(data.receipts);
+        setPartnerTyping(data.typing === true);
+        renderPigeon(data.pigeon);
+        backoff = 0;
+        if (!hidden) {
+          unread = 0;
+          updateUnreadTitle();
+          hideNote();
+        }
+      } catch (error) {
+        if (error.status === 401) {
+          goToLogin();
+          return;
+        }
+        if (error.status === 400 || error.status === 404) {
+          showNote(error.message);
+          paused = true;
+          return;
+        }
+        backoff = backoff === 0 ? 2000 : Math.min(backoff * 2, MAX_BACKOFF_MS);
+        showNote(error.network ? t('js.connection_retrying') : error.message);
+      } finally {
+        polling = false;
+        if (paused) {
+          return;
+        }
+        if (immediate) {
+          immediate = false;
+          schedule(0);
+        } else if (backoff > 0) {
+          schedule(backoff);
+        } else {
+          schedule(document.visibilityState === 'hidden' ? CHAT_HIDDEN_POLL_MS : CHAT_POLL_MS);
+        }
+      }
+    }
+
+    function notifyIncoming(messages) {
+      if (!('Notification' in window) || Notification.permission !== 'granted') {
+        return;
+      }
+
+      let notable = [];
+      for (const message of messages) {
+        if (!message) {
+          continue;
+        }
+        if (message.is_pigeon) {
+          if (!notifyPigeon) {
+            continue;
+          }
+        } else if (message.author === me || !notifyMessages) {
+          continue;
+        }
+        // La prima richiesta in background restituisce anche la cronologia:
+        // notifichiamo solo i messaggi arrivati dopo l'apertura della pagina.
+        const created = Date.parse(message.created_at);
+        if (Number.isFinite(created) && created < bootTime - 5000) {
+          continue;
+        }
+        notable.push(message);
+      }
+      if (notable.length === 0) {
+        return;
+      }
+
+      unread += notable.length;
+      updateUnreadTitle();
+
+      const latest = notable[notable.length - 1];
+      const title = latest.is_pigeon
+        ? (pigeonName || t('js.pigeon_default'))
+        : otherUser;
+      const body = latest.is_pigeon ? latest.content : latest.author + ': ' + latest.content;
+
+      try {
+        const notification = new Notification(title, {
+          body,
+          tag: 'pigeon-chat-' + otherUser,
+          renotify: true,
+        });
+        notification.addEventListener('click', () => {
+          window.focus();
+          notification.close();
+        });
+      } catch (error) {
+        // alcuni browser richiedono il service worker per notificare
+      }
+    }
+
+    function appendFormattedText(container, text) {
+      const source = String(text ?? '');
+      const pattern = /(`[^`\n]+`|\*\*[^*\n]+\*\*|\*[^*\n]+\*|_[^_\n]+_|~[^~\n]+~|https?:\/\/[^\s<>]+)/g;
+      let lastIndex = 0;
+      let match;
+      while ((match = pattern.exec(source)) !== null) {
+        if (match.index > lastIndex) {
+          container.appendChild(document.createTextNode(source.slice(lastIndex, match.index)));
+        }
+        const token = match[0];
+        if (token.startsWith('`')) {
+          container.appendChild(el('code', null, token.slice(1, -1)));
+        } else if (token.startsWith('**')) {
+          container.appendChild(el('strong', null, token.slice(2, -2)));
+        } else if (token.startsWith('*')) {
+          container.appendChild(el('em', null, token.slice(1, -1)));
+        } else if (token.startsWith('_')) {
+          container.appendChild(el('em', null, token.slice(1, -1)));
+        } else if (token.startsWith('~')) {
+          container.appendChild(el('del', null, token.slice(1, -1)));
+        } else {
+          let url = token;
+          let trailing = '';
+          const punct = url.match(/[.,;:!?)\]}'"»]+$/);
+          if (punct) {
+            trailing = punct[0];
+            url = url.slice(0, -trailing.length);
+          }
+          const link = el('a', null, url);
+          link.href = url;
+          link.target = '_blank';
+          link.rel = 'noopener noreferrer nofollow';
+          container.appendChild(link);
+          if (trailing !== '') {
+            container.appendChild(document.createTextNode(trailing));
+          }
+        }
+        lastIndex = pattern.lastIndex;
+      }
+      if (lastIndex < source.length) {
+        container.appendChild(document.createTextNode(source.slice(lastIndex)));
+      }
+    }
+
+    function plainMessageText(text) {
+      return String(text ?? '')
+        .replace(/`([^`\n]+)`/g, '$1')
+        .replace(/\*\*([^*\n]+)\*\*/g, '$1')
+        .replace(/\*([^*\n]+)\*/g, '$1')
+        .replace(/_([^_\n]+)_/g, '$1')
+        .replace(/~([^~\n]+)~/g, '$1')
+        .replace(/\s+/g, ' ')
+        .trim();
+    }
+
+    function messageAuthorName(message) {
+      if (!message) {
+        return '';
+      }
+      if (message.is_pigeon) {
+        return pigeonName || t('js.pigeon_default');
+      }
+      if (message.author === me) {
+        return t('js.you');
+      }
+      return message.author || '';
+    }
+
+    function replyAuthorName(reply) {
+      if (!reply) {
+        return '';
+      }
+      if (reply.is_pigeon) {
+        return pigeonName || t('js.pigeon_default');
+      }
+      if (reply.author === me) {
+        return t('js.you');
+      }
+      return reply.author || '';
+    }
+
+    function canEditMessage(message) {
+      if (!message || message.is_pigeon || message.author !== me || message.is_deleted) {
+        return false;
+      }
+      const created = Date.parse(message.created_at);
+      if (!Number.isFinite(created)) {
+        return false;
+      }
+      return (Date.now() - created) <= editWindowMs;
+    }
+
+    function canDeleteMessage(message) {
+      return !!message && !message.is_pigeon && message.author === me && !message.is_deleted;
+    }
+
+    function miniAction(action, icon, label, id) {
+      const button = el('button', 'log-action', icon);
+      button.type = 'button';
+      button.dataset.messageAction = action;
+      button.dataset.messageId = String(id);
+      button.setAttribute('aria-label', label);
+      button.title = label;
+      return button;
+    }
+
+    function updateMessageStatus(row, message) {
+      const statusEl = row.querySelector('[data-log-status]');
+      if (!statusEl) {
+        return;
+      }
+      const read = partnerReadsEnabled && partnerReadId >= message.id;
+      statusEl.textContent = read ? '✓✓' : '✓';
+      statusEl.classList.toggle('is-read', read);
+      const label = read ? t('js.read') : t('js.sent');
+      statusEl.setAttribute('aria-label', label);
+      statusEl.title = label;
+    }
+
+    function updateAllStatuses() {
+      messageCache.forEach((message, id) => {
+        const row = messagesEl.querySelector('.log-entry[data-message-id="' + id + '"]');
+        if (row) {
+          updateMessageStatus(row, message);
+        }
+      });
+    }
+
+    function updateReceipts(receipts) {
+      if (!receipts) {
+        return;
+      }
+      const enabled = receipts.enabled === true;
+      const lastRead = Number(receipts.last_read_id) || 0;
+      if (enabled === partnerReadsEnabled && lastRead === partnerReadId) {
+        return;
+      }
+      partnerReadsEnabled = enabled;
+      partnerReadId = lastRead;
+      updateAllStatuses();
+    }
+
+    function setPartnerTyping(typing) {
+      const next = typing === true;
+      if (next === partnerTyping) {
+        return;
+      }
+      partnerTyping = next;
+      if (!headSubEl) {
+        return;
+      }
+      headSubEl.textContent = next ? t('js.typing', { username: otherUser }) : defaultHeadSub;
+      headSubEl.classList.toggle('is-typing', next);
+    }
+
+    function updateMessage(message) {
+      if (!message || !Number.isInteger(message.id) || !messageCache.has(message.id)) {
+        return;
+      }
+      messageCache.set(message.id, message);
+      const oldRow = messagesEl.querySelector('.log-entry[data-message-id="' + message.id + '"]');
+      if (oldRow) {
+        oldRow.replaceWith(buildMessage(message));
+      }
+    }
+
+    function appendMessages(messages) {
+      if (!Array.isArray(messages) || messages.length === 0) {
+        maybeShowEmptyState();
+        return;
+      }
+
+      const stick = isNearBottom() || !initialLoadDone;
+      let appended = 0;
+
+      for (const message of messages) {
+        if (!message || !Number.isInteger(message.id) || seen.has(message.id)) {
+          continue;
+        }
+        seen.add(message.id);
+        if (message.id > lastId) {
+          lastId = message.id;
+        }
+        messageCache.set(message.id, message);
+        messagesEl.appendChild(buildMessage(message));
+        appended += 1;
+      }
+
+      if (appended === 0) {
+        return;
+      }
+
+      removeEmptyState();
+      initialLoadDone = true;
+
+      if (!focusUsed && focusId > 0) {
+        const target = messagesEl.querySelector('.log-entry[data-message-id="' + focusId + '"]');
+        if (target) {
+          target.classList.add('is-highlighted');
+          requestAnimationFrame(() => {
+            target.scrollIntoView({ block: 'center' });
+          });
+          window.setTimeout(() => target.classList.remove('is-highlighted'), 2600);
+          return;
+        }
+      }
+
+      if (stick) {
+        scrollToBottom();
+      }
+    }
+
+    function buildMessage(message) {
+      const isPigeon = message.is_pigeon === true;
+      const isMine = !isPigeon && message.author === me;
+
+      const row = el('article', 'log-entry '
+        + (isPigeon ? 'log-pigeon' : isMine ? 'log-mine' : 'log-theirs')
+        + (message.is_deleted ? ' is-deleted' : ''));
+      row.dataset.messageId = String(message.id);
+
+      const avatar = isPigeon
+        ? buildPigeonArt('log-avatar log-avatar-pigeon')
+        : el('span', 'log-avatar avatar avatar-' + (isMine ? meColor : otherColor),
+            isMine ? meEmoji : otherEmoji);
+      avatar.setAttribute('aria-hidden', 'true');
+      row.appendChild(avatar);
+
+      const body = el('div', 'log-body');
+      const meta = el('header', 'log-meta');
+      meta.appendChild(el('span', 'log-author', messageAuthorName(message)));
+      const time = el('time', 'log-time', formatTime(message.created_at));
+      time.dateTime = message.created_at;
+      meta.appendChild(time);
+      if (message.edited_at && !message.is_deleted) {
+        meta.appendChild(el('span', 'log-edited', t('js.edited')));
+      }
+      if (isMine) {
+        const status = el('span', 'log-status');
+        status.dataset.logStatus = '';
+        meta.appendChild(status);
+      }
+      const actions = el('span', 'log-actions');
+      if (!message.is_deleted) {
+        actions.appendChild(miniAction('reply', '↩', t('js.reply'), message.id));
+        actions.appendChild(miniAction('react', '😊', t('js.react'), message.id));
+        if (canEditMessage(message)) {
+          actions.appendChild(miniAction('edit', '✎', t('js.edit'), message.id));
+        }
+        if (canDeleteMessage(message)) {
+          actions.appendChild(miniAction('delete', '🗑', t('js.delete'), message.id));
+        }
+      }
+      meta.appendChild(actions);
+      body.appendChild(meta);
+
+      if (message.reply_to) {
+        const reply = el('div', 'log-reply');
+        reply.dataset.replyTo = String(message.reply_to.id);
+        reply.appendChild(el('strong', 'log-reply-author', replyAuthorName(message.reply_to)));
+        reply.appendChild(document.createTextNode(': '));
+        reply.appendChild(el('span', 'log-reply-text',
+          message.reply_to.is_deleted
+            ? t('js.deleted_message')
+            : plainMessageText(message.reply_to.content)));
+        body.appendChild(reply);
+      }
+
+      const text = el('p', 'log-text' + (message.is_deleted ? ' is-deleted' : ''));
+      if (message.is_deleted) {
+        text.textContent = t('js.deleted_message');
+      } else {
+        appendFormattedText(text, message.content);
+      }
+      body.appendChild(text);
+
+      if (Array.isArray(message.reactions) && message.reactions.length > 0) {
+        const reactions = el('div', 'log-reactions');
+        const summary = message.reactions
+          .map((reaction) => reaction.emoji + (reaction.count > 1 ? ' ' + reaction.count : ''))
+          .join(' ');
+        reactions.setAttribute('aria-label', t('js.reactions_aria', { summary }));
+        message.reactions.forEach((reaction) => {
+          const chip = el('button', 'reaction-chip' + (reaction.mine ? ' is-mine' : ''));
+          chip.type = 'button';
+          chip.dataset.messageAction = 'react';
+          chip.dataset.messageId = String(message.id);
+          chip.dataset.reaction = reaction.emoji;
+          chip.setAttribute('aria-pressed', reaction.mine ? 'true' : 'false');
+          chip.setAttribute('aria-label', t('js.react_with', { emoji: reaction.emoji }));
+          chip.textContent = reaction.emoji + (reaction.count > 1 ? ' ' + reaction.count : '');
+          reactions.appendChild(chip);
+        });
+        body.appendChild(reactions);
+      }
+
+      row.appendChild(body);
+      updateMessageStatus(row, message);
+      return row;
+    }
+
+    function maybeShowEmptyState() {
+      if (initialLoadDone || messagesEl.querySelector('.log-entry')) {
+        return;
+      }
+      removeEmptyState();
+      const empty = el('div', 'messages-empty');
+      const bird = buildPigeonArt('messages-empty-bird', { egg: true });
+      bird.setAttribute('aria-hidden', 'true');
+      empty.appendChild(bird);
+      empty.appendChild(el('p', 'messages-empty-title', t('js.empty_title')));
+      empty.appendChild(el('p', 'muted', t('js.empty_body')));
+      messagesEl.appendChild(empty);
+      initialLoadDone = true;
+    }
+
+    function removeEmptyState() {
+      const empty = messagesEl.querySelector('.messages-empty');
+      if (empty) {
+        empty.remove();
+      }
+    }
+
+    function isNearBottom() {
+      return messagesEl.scrollHeight - messagesEl.scrollTop - messagesEl.clientHeight < 80;
+    }
+
+    function scrollToBottom() {
+      requestAnimationFrame(() => {
+        messagesEl.scrollTop = messagesEl.scrollHeight;
+      });
+    }
+
+    // --- Risposte, modifica, reazioni, ricerca -----------------------------
+
+    function updateComposerContext() {
+      if (!composerContext) {
+        return;
+      }
+      if (editingMessage) {
+        composerContext.hidden = false;
+        composerContextLabel.textContent = t('js.editing_message');
+        submitBtn.textContent = t('js.save');
+      } else if (replyTarget) {
+        composerContext.hidden = false;
+        const preview = replyTarget.preview ? ' — ' + replyTarget.preview : '';
+        composerContextLabel.textContent = t('js.replying_to', { author: replyTarget.author }) + preview;
+        submitBtn.textContent = defaultSubmitLabel;
+      } else {
+        composerContext.hidden = true;
+        composerContextLabel.textContent = '';
+        submitBtn.textContent = defaultSubmitLabel;
+      }
+    }
+
+    function resetComposerContext(restoreInput) {
+      const wasEditing = editingMessage !== null;
+      editingMessage = null;
+      replyTarget = null;
+      updateComposerContext();
+      if (wasEditing && restoreInput) {
+        input.value = editDraftBefore;
+      }
+      editDraftBefore = '';
+    }
+
+    function startReply(message) {
+      closePicker();
+      if (editingMessage) {
+        editingMessage = null;
+        input.value = editDraftBefore;
+        editDraftBefore = '';
+      }
+      replyTarget = {
+        id: message.id,
+        author: messageAuthorName(message),
+        preview: plainMessageText(message.is_deleted ? '' : message.content).slice(0, 60),
+      };
+      updateComposerContext();
+      input.focus();
+    }
+
+    function startEdit(message) {
+      if (!canEditMessage(message)) {
+        return;
+      }
+      closePicker();
+      editDraftBefore = input.value;
+      replyTarget = null;
+      editingMessage = { id: message.id };
+      input.value = message.content;
+      updateComposerContext();
+      input.focus();
+      try {
+        input.setSelectionRange(input.value.length, input.value.length);
+      } catch (error) {
+        // Campo non selezionabile in alcuni browser.
+      }
+    }
+
+    function closePicker() {
+      if (activePicker) {
+        activePicker.remove();
+        activePicker = null;
+      }
+    }
+
+    function openReactionPicker(message, button) {
+      const wasSame = activePicker && activePicker.dataset.pickerFor === String(message.id);
+      closePicker();
+      if (wasSame) {
+        return;
+      }
+      const row = button.closest('.log-entry');
+      const body = row ? row.querySelector('.log-body') : null;
+      if (!body) {
+        return;
+      }
+      const picker = el('div', 'reaction-picker');
+      picker.dataset.pickerFor = String(message.id);
+      REACTION_EMOJIS.forEach((emoji) => {
+        const option = el('button', 'reaction-option', emoji);
+        option.type = 'button';
+        option.dataset.messageAction = 'react';
+        option.dataset.messageId = String(message.id);
+        option.dataset.reaction = emoji;
+        option.setAttribute('aria-label', t('js.react_with', { emoji }));
+        picker.appendChild(option);
+      });
+      body.appendChild(picker);
+      activePicker = picker;
+    }
+
+    async function reactToMessage(message, emoji) {
+      const key = 'react:' + message.id;
+      if (pendingActions.has(key)) {
+        return;
+      }
+      pendingActions.add(key);
+      closePicker();
+      try {
+        const data = await apiRequest(messagesUrl, {
+          body: { with: otherUser, action: 'react', message_id: message.id, emoji },
+          csrf,
+        });
+        if (data.message) {
+          updateMessage(data.message);
+        }
+        hideNote();
+        pollNow();
+      } catch (error) {
+        if (error.status === 401) {
+          goToLogin();
+          return;
+        }
+        showNote(error.message);
+      } finally {
+        pendingActions.delete(key);
+      }
+    }
+
+    async function deleteMessage(message) {
+      if (!window.confirm(t('js.delete_confirm'))) {
+        return;
+      }
+      try {
+        const data = await apiRequest(messagesUrl, {
+          body: { with: otherUser, action: 'delete', message_id: message.id },
+          csrf,
+        });
+        if (data.message) {
+          updateMessage(data.message);
+        }
+        if (editingMessage && editingMessage.id === message.id) {
+          resetComposerContext(false);
+          input.value = '';
+        }
+        hideNote();
+        pollNow();
+      } catch (error) {
+        if (error.status === 401) {
+          goToLogin();
+          return;
+        }
+        showNote(error.message);
+      }
+    }
+
+    function sendTyping(active, force) {
+      if (!typingUrl || chatStatus !== 'accepted') {
+        return;
+      }
+      const now = Date.now();
+      if (active && !force && now - lastTypingSentAt < 2000) {
+        return;
+      }
+      lastTypingSentAt = active ? now : 0;
+      apiRequest(typingUrl, {
+        body: { with: otherUser, typing: active },
+        csrf,
+      }).catch(() => {});
+    }
+
+    function queueTypingFromInput() {
+      if (editingMessage) {
+        return;
+      }
+      window.clearTimeout(typingStopTimer);
+      if (input.value.trim() === '') {
+        sendTyping(false, true);
+        return;
+      }
+      sendTyping(true, false);
+      typingStopTimer = window.setTimeout(() => sendTyping(false, true), 3500);
+    }
+
+    function saveDraft() {
+      if (editingMessage) {
+        return;
+      }
+      try {
+        if (input.value.trim() === '') {
+          window.localStorage.removeItem(draftKey);
+        } else {
+          window.localStorage.setItem(draftKey, input.value);
+        }
+      } catch (error) {
+        // localStorage può essere disabilitato.
+      }
+    }
+
+    function restoreDraft() {
+      if (editingMessage) {
+        return;
+      }
+      try {
+        const draft = window.localStorage.getItem(draftKey);
+        if (draft) {
+          input.value = draft;
+        }
+      } catch (error) {
+        // localStorage può essere disabilitato.
+      }
+    }
+
+    function openSearch() {
+      if (!searchPanel) {
+        return;
+      }
+      searchPanel.hidden = false;
+      if (searchToggle) {
+        searchToggle.setAttribute('aria-expanded', 'true');
+      }
+      if (searchInput) {
+        searchInput.focus();
+        searchInput.select();
+      }
+    }
+
+    function closeSearch() {
+      if (!searchPanel) {
+        return;
+      }
+      searchPanel.hidden = true;
+      if (searchToggle) {
+        searchToggle.setAttribute('aria-expanded', 'false');
+      }
+      if (searchResultsEl) {
+        searchResultsEl.replaceChildren();
+      }
+      window.clearTimeout(searchDebounce);
+    }
+
+    function renderSearchResults(results) {
+      if (!searchResultsEl) {
+        return;
+      }
+      searchResultsEl.replaceChildren();
+      if (!Array.isArray(results) || results.length === 0) {
+        searchResultsEl.appendChild(el('p', 'chat-search-empty muted', t('js.search_empty')));
+        return;
+      }
+      const separator = chatUrl.includes('?') ? '&' : '?';
+      results.forEach((result) => {
+        const link = el('a', 'chat-search-result');
+        link.href = chatUrl + separator + 'm=' + encodeURIComponent(String(result.id));
+        const meta = el('span', 'chat-search-meta');
+        meta.appendChild(el('strong', null, messageAuthorName(result)));
+        const time = el('time', null, formatTime(result.created_at));
+        time.dateTime = result.created_at;
+        meta.appendChild(time);
+        link.appendChild(meta);
+        link.appendChild(el('span', 'chat-search-snippet', plainMessageText(result.content)));
+        searchResultsEl.appendChild(link);
+      });
+    }
+
+    async function runSearch() {
+      if (!searchInput || !searchResultsEl) {
+        return;
+      }
+      const query = searchInput.value.trim();
+      if (query === '') {
+        searchResultsEl.replaceChildren();
+        return;
+      }
+      searchResultsEl.replaceChildren(el('p', 'chat-search-empty muted', t('js.searching')));
+      try {
+        const data = await apiRequest(
+          messagesUrl + '?with=' + encodeURIComponent(otherUser)
+            + '&search=' + encodeURIComponent(query)
+        );
+        if (searchInput.value.trim() !== query) {
+          return;
+        }
+        renderSearchResults(data.results);
+      } catch (error) {
+        if (error.status === 401) {
+          goToLogin();
+          return;
+        }
+        searchResultsEl.replaceChildren(el('p', 'chat-search-empty muted', error.message));
+      }
+    }
+
+    messagesEl.addEventListener('click', (event) => {
+      const actionEl = event.target.closest('[data-message-action]');
+      if (actionEl) {
+        const id = parseInt(actionEl.dataset.messageId || '0', 10);
+        const message = messageCache.get(id);
+        if (message) {
+          const action = actionEl.dataset.messageAction;
+          if (action === 'react') {
+            if (actionEl.dataset.reaction) {
+              event.preventDefault();
+              reactToMessage(message, actionEl.dataset.reaction);
+            } else {
+              event.stopPropagation();
+              openReactionPicker(message, actionEl);
+            }
+          } else if (action === 'reply') {
+            event.preventDefault();
+            startReply(message);
+          } else if (action === 'edit') {
+            event.preventDefault();
+            startEdit(message);
+          } else if (action === 'delete') {
+            event.preventDefault();
+            deleteMessage(message);
+          }
+        }
+        return;
+      }
+      if (activePicker && !event.target.closest('.reaction-picker')) {
+        closePicker();
+      }
+    });
+
+    document.addEventListener('click', (event) => {
+      if (activePicker && !event.target.closest('.reaction-picker')
+        && !event.target.closest('[data-message-action="react"]')) {
+        closePicker();
+      }
+    });
+
+    document.addEventListener('keydown', (event) => {
+      if (event.key !== 'Escape') {
+        return;
+      }
+      if (activePicker) {
+        closePicker();
+      } else if (searchPanel && !searchPanel.hidden) {
+        closeSearch();
+      }
+    });
+
+    if (searchToggle) {
+      searchToggle.addEventListener('click', () => {
+        if (searchPanel && searchPanel.hidden) {
+          openSearch();
+        } else {
+          closeSearch();
+        }
+      });
+    }
+    if (closeSearchBtn) {
+      closeSearchBtn.addEventListener('click', closeSearch);
+    }
+    if (searchForm) {
+      searchForm.addEventListener('submit', (event) => {
+        event.preventDefault();
+        window.clearTimeout(searchDebounce);
+        runSearch();
+      });
+    }
+    if (searchInput) {
+      searchInput.addEventListener('input', () => {
+        window.clearTimeout(searchDebounce);
+        if (searchInput.value.trim() === '') {
+          if (searchResultsEl) {
+            searchResultsEl.replaceChildren();
+          }
+          return;
+        }
+        searchDebounce = window.setTimeout(runSearch, 350);
+      });
+    }
+    if (composerContextCancel) {
+      composerContextCancel.addEventListener('click', () => {
+        resetComposerContext(true);
+        input.focus();
+      });
+    }
+
+    // --- Pannello piccione compatto ---------------------------------------
+
+    function actionButton(action, label, className) {
+      const button = el('button', className, label);
+      button.type = 'button';
+      button.dataset.action = action;
+      return button;
+    }
+
+    function nidoLink() {
+      const link = el('a', 'pigeon-nido-link', t('js.nido_link'));
+      link.href = nidoUrl;
+      return link;
+    }
+
+    // --- Volo libero sopra la chat ----------------------------------------
+
+    function randomBetween(min, max) {
+      return min + Math.random() * (max - min);
+    }
+
+    function pickOne(list) {
+      return list[Math.floor(Math.random() * list.length)];
+    }
+
+    function chatBirdTransform(pos, facing, scale = 1, rotate = 0) {
+      const safeScale = Math.max(0.05, scale);
+      return 'translate3d(' + pos.x.toFixed(2) + 'px, ' + pos.y.toFixed(2)
+        + 'px, 0) rotate(' + rotate.toFixed(2) + 'deg) scale('
+        + (facing * safeScale).toFixed(4) + ', ' + safeScale.toFixed(4) + ')';
+    }
+
+    function placeChatBird(bird, pos, facing, scale = 1, rotate = 0) {
+      bird.style.transform = chatBirdTransform(pos, facing, scale, rotate);
+    }
+
+    function setChatBirdAnimation(bird, animationName, options = {}) {
+      bird.classList.remove('is-pecking', 'is-walking', 'is-cooing', 'is-idling');
+      if (animationName === 'peck') {
+        bird.classList.add('is-pecking');
+      } else if (animationName === 'walk') {
+        bird.classList.add('is-walking');
+      } else if (animationName === 'coo') {
+        bird.classList.add('is-cooing');
+      } else if (animationName === 'idle') {
+        bird.classList.add('is-idling');
+      }
+
+      if (pigeonLottieHost(bird)) {
+        setPigeonLottieAnimation(bird, animationName, {
+          loop: true,
+          autoplay: true,
+          speed: options.speed || 1,
+        });
+      }
+    }
+
+    function sleepFlight(flight, ms) {
+      return new Promise((resolve) => {
+        if (flight.cancelled) {
+          resolve(false);
+          return;
+        }
+        let settled = false;
+        const wake = (ok) => {
+          if (settled) {
+            return;
+          }
+          settled = true;
+          window.clearTimeout(timer);
+          flight.timers.delete(timer);
+          flight.wakers.delete(waker);
+          resolve(ok);
+        };
+        const waker = () => wake(false);
+        const timer = window.setTimeout(() => wake(true), ms);
+        flight.timers.add(timer);
+        flight.wakers.add(waker);
+      });
+    }
+
+    function animateChatBird(flight, bird, keyframes, options) {
+      return new Promise((resolve, reject) => {
+        if (flight.cancelled) {
+          reject(FLIGHT_ABORT);
+          return;
+        }
+        if (typeof bird.animate !== 'function') {
+          sleepFlight(flight, options.duration || 600).then((ok) => {
+            if (ok) {
+              resolve();
+            } else {
+              reject(FLIGHT_ABORT);
+            }
+          });
+          return;
+        }
+
+        let animation;
+        try {
+          animation = bird.animate(keyframes, options);
+        } catch (error) {
+          reject(FLIGHT_ABORT);
+          return;
+        }
+        flight.animations.add(animation);
+
+        let settled = false;
+        const finish = (aborted) => {
+          if (settled) {
+            return;
+          }
+          settled = true;
+          flight.animations.delete(animation);
+          if (aborted || flight.cancelled) {
+            reject(FLIGHT_ABORT);
+          } else {
+            resolve();
+          }
+        };
+        animation.addEventListener('finish', () => finish(false), { once: true });
+        animation.addEventListener('cancel', () => finish(true), { once: true });
+      });
+    }
+
+    function cancelActiveFlight() {
+      const flight = activeFlight;
+      if (!flight) {
+        return;
+      }
+      flight.cancelled = true;
+      flight.animations.forEach((animation) => {
+        try {
+          animation.cancel();
+        } catch (error) {
+          // Ignora animazioni già concluse.
+        }
+      });
+      flight.animations.clear();
+      flight.wakers.forEach((wake) => wake());
+      flight.wakers.clear();
+      flight.timers.forEach((id) => window.clearTimeout(id));
+      flight.timers.clear();
+      if (flightPigeon) {
+        setPigeonLottiePlaying(flightPigeon, false);
+      }
+    }
+
+    async function turnChatBird(flight, bird, nextFacing, options = {}) {
+      if (flight.cancelled) {
+        throw FLIGHT_ABORT;
+      }
+      if (nextFacing === flightFacing) {
+        return;
+      }
+
+      const pos = options.pos || null;
+      const scale = options.scale || 1;
+      if (pigeonLottieHost(bird) && window.lottie && !reduceMotion.matches) {
+        const turned = await playPigeonTurnOnce(bird, {
+          speed: options.speed || randomBetween(2.1, 2.7),
+        });
+        if (flight.cancelled) {
+          throw FLIGHT_ABORT;
+        }
+        if (!turned) {
+          // Se Lottie non era pronto, il cambio di verso resta istantaneo.
+        }
+      }
+
+      flightFacing = nextFacing;
+      if (pos) {
+        placeChatBird(bird, pos, flightFacing, scale, 0);
+      }
+    }
+
+    function getChatFlightArea(bird) {
+      const chatRect = root.getBoundingClientRect();
+      const size = bird.offsetWidth || 88;
+      const header = root.querySelector('.chat-head');
+      const headerRect = header ? header.getBoundingClientRect() : chatRect;
+      const panelRect = panelEl.getBoundingClientRect();
+      const messagesRect = messagesEl.getBoundingClientRect();
+      const composerRect = form.getBoundingClientRect();
+
+      const topEdge = Math.max(
+        headerRect.bottom,
+        panelRect.bottom,
+        messagesRect.top
+      ) - chatRect.top + 4;
+      const bottomEdge = Math.min(
+        messagesRect.bottom,
+        composerRect.top
+      ) - chatRect.top - size - 4;
+
+      const maxX = Math.max(4, chatRect.width - size - 4);
+      let maxY = Math.max(4, bottomEdge);
+      let minY = Math.max(0, Math.min(topEdge, maxY));
+      if (maxY - minY < 80) {
+        minY = Math.max(0, maxY - 80);
+      }
+
+      return {
+        minX: 4,
+        maxX,
+        minY,
+        maxY,
+        width: Math.max(1, maxX - 4),
+        height: Math.max(1, maxY - minY),
+        size,
+      };
+    }
+
+    function getChatHomePosition(bird) {
+      const home = panelEl.querySelector('.pigeon-strip-dovecote')
+        || panelEl.querySelector('[data-pigeon-fly]');
+      if (!home) {
+        return null;
+      }
+      const chatRect = root.getBoundingClientRect();
+      const homeRect = home.getBoundingClientRect();
+      const size = bird.offsetWidth || 88;
+
+      // Appollaiato sul tetto della piccionaia, ben fuori dalla buca.
+      return {
+        x: homeRect.left - chatRect.left + homeRect.width * 0.62 - size / 2,
+        y: homeRect.top - chatRect.top + homeRect.height * 0.12 - size / 2,
+      };
+    }
+
+    function perchChatBird(bird) {
+      if (!bird || !bird.isConnected) {
+        return false;
+      }
+      const home = getChatHomePosition(bird);
+      if (!home) {
+        return false;
+      }
+
+      bird.classList.add('is-flying');
+      bird.classList.remove('is-airborne');
+      placeChatBird(bird, home, flightFacing, CHAT_PERCH_SCALE, 0);
+      setChatBirdAnimation(bird, 'idle', { speed: 1 });
+      return true;
+    }
+
+    function randomPointInArea(area, options = {}) {
+      const from = options.from || null;
+      const minDist = options.minDist || 0;
+      const low = options.ground ? area.minY + area.height * 0.5 : area.minY;
+      const high = Math.max(low, area.maxY);
+      let fallback = null;
+      let fallbackDist = -1;
+
+      for (let attempt = 0; attempt < 14; attempt += 1) {
+        const point = {
+          x: randomBetween(area.minX, area.maxX),
+          y: randomBetween(low, high),
+        };
+        if (!from) {
+          return point;
+        }
+        const dist = Math.hypot(point.x - from.x, point.y - from.y);
+        if (dist >= minDist) {
+          return point;
+        }
+        if (dist > fallbackDist) {
+          fallback = point;
+          fallbackDist = dist;
+        }
+      }
+
+      return fallback || { x: area.maxX, y: high };
+    }
+
+    function buildLegKeyframes(from, to, area, options) {
+      const dx = to.x - from.x;
+      const dy = to.y - from.y;
+      const dist = Math.max(1, Math.hypot(dx, dy));
+      const nx = -dy / dist;
+      const ny = dx / dist;
+      const bend = options.bend !== undefined
+        ? options.bend
+        : randomBetween(-0.26, 0.26);
+      const lift = options.lift !== undefined
+        ? options.lift
+        : -randomBetween(0.04, 0.2) * Math.min(dist, 260);
+      const c1 = {
+        x: from.x + dx * 0.34 + nx * bend * dist,
+        y: from.y + dy * 0.34 + ny * bend * dist + lift,
+      };
+      const c2 = {
+        x: from.x + dx * 0.66 - nx * bend * dist * 0.55,
+        y: from.y + dy * 0.66 - ny * bend * dist * 0.55 + lift * 0.75,
+      };
+
+      const minY = Math.min(area.minY, from.y, to.y);
+      const maxY = Math.max(area.maxY, from.y, to.y);
+      const pad = 6;
+      const steps = options.steps || 6;
+      const keyframes = [];
+
+      for (let i = 0; i <= steps; i += 1) {
+        const t = i / steps;
+        const rest = 1 - t;
+        const x = rest * rest * rest * from.x
+          + 3 * rest * rest * t * c1.x
+          + 3 * rest * t * t * c2.x
+          + t * t * t * to.x;
+        const y = rest * rest * rest * from.y
+          + 3 * rest * rest * t * c1.y
+          + 3 * rest * t * t * c2.y
+          + t * t * t * to.y;
+        const tx = 3 * rest * rest * (c1.x - from.x)
+          + 6 * rest * t * (c2.x - c1.x)
+          + 3 * t * t * (to.x - c2.x);
+        const ty = 3 * rest * rest * (c1.y - from.y)
+          + 6 * rest * t * (c2.y - c1.y)
+          + 3 * t * t * (to.y - c2.y);
+        const clamped = {
+          x: Math.max(area.minX - pad, Math.min(area.maxX + pad, x)),
+          y: Math.max(minY - pad, Math.min(maxY + pad, y)),
+        };
+        const slope = Math.atan2(ty, Math.max(24, Math.abs(tx))) * (180 / Math.PI);
+        const rotate = i === 0 || i === steps
+          ? 0
+          : Math.max(-14, Math.min(14, slope * 0.5)) * options.facing;
+        const scale = options.scaleFrom
+          + (options.scaleTo - options.scaleFrom) * t;
+
+        keyframes.push({
+          transform: chatBirdTransform(clamped, options.facing, scale, rotate),
+          offset: t,
+        });
+      }
+
+      return keyframes;
+    }
+
+    async function launchTo(flight, bird, from, target, area, options = {}) {
+      if (flight.cancelled) {
+        throw FLIGHT_ABORT;
+      }
+      const dx = target.x - from.x;
+      const facing = Math.abs(dx) > 10 ? (dx < 0 ? -1 : 1) : flightFacing;
+      const dist = Math.hypot(dx, target.y - from.y);
+
+      if (facing !== flightFacing) {
+        await turnChatBird(flight, bird, facing, {
+          pos: from,
+          scale: CHAT_PERCH_SCALE,
+          speed: options.turnSpeed || randomBetween(2.1, 2.7),
+        });
+      }
+      if (flight.cancelled) {
+        throw FLIGHT_ABORT;
+      }
+
+      placeChatBird(bird, from, flightFacing, CHAT_PERCH_SCALE, 0);
+      bird.classList.add('is-flying', 'is-airborne');
+      setChatBirdAnimation(bird, 'fly', {
+        speed: options.flySpeed || randomBetween(1, 1.2),
+      });
+
+      const duration = options.duration
+        || Math.max(900, Math.min(3200, (dist / randomBetween(170, 240)) * 1000));
+      const keyframes = buildLegKeyframes(from, target, area, {
+        facing: flightFacing,
+        scaleFrom: CHAT_PERCH_SCALE,
+        scaleTo: 1,
+        bend: randomBetween(-0.25, 0.25),
+        lift: -randomBetween(0.06, 0.24) * Math.min(240, dist),
+        steps: options.steps || 6,
+      });
+      placeChatBird(bird, target, flightFacing, 1, 0);
+      await animateChatBird(flight, bird, keyframes, {
+        duration,
+        easing: 'ease-in-out',
+      });
+      if (flight.cancelled) {
+        throw FLIGHT_ABORT;
+      }
+      placeChatBird(bird, target, flightFacing, 1, 0);
+    }
+
+    async function flyTo(flight, bird, from, target, area, options = {}) {
+      if (flight.cancelled) {
+        throw FLIGHT_ABORT;
+      }
+      const dx = target.x - from.x;
+      let facing = flightFacing;
+      if (Math.abs(dx) > 16) {
+        facing = dx < 0 ? -1 : 1;
+      }
+      if (facing !== flightFacing) {
+        await turnChatBird(flight, bird, facing, {
+          pos: from,
+          scale: options.scaleFrom || 1,
+          speed: options.turnSpeed || randomBetween(2.1, 2.7),
+        });
+      }
+      if (flight.cancelled) {
+        throw FLIGHT_ABORT;
+      }
+
+      bird.classList.add('is-flying', 'is-airborne');
+      setChatBirdAnimation(bird, 'fly', {
+        speed: options.flySpeed || randomBetween(1, 1.25),
+      });
+      const dist = Math.hypot(dx, target.y - from.y);
+      const pace = options.pace || randomBetween(170, 260);
+      const duration = options.duration
+        || Math.max(750, Math.min(4600, (dist / pace) * 1000));
+      const scaleFrom = options.scaleFrom || 1;
+      const scaleTo = options.scaleTo || 1;
+      const keyframes = buildLegKeyframes(from, target, area, {
+        facing: flightFacing,
+        scaleFrom,
+        scaleTo,
+        bend: options.bend,
+        lift: options.lift,
+        steps: options.steps || 6,
+      });
+      placeChatBird(bird, target, flightFacing, scaleTo, 0);
+      await animateChatBird(flight, bird, keyframes, {
+        duration,
+        easing: options.easing || 'ease-in-out',
+      });
+      if (flight.cancelled) {
+        throw FLIGHT_ABORT;
+      }
+      placeChatBird(bird, target, flightFacing, scaleTo, 0);
+    }
+
+    async function walkChatBird(flight, bird, from, area, options = {}) {
+      if (flight.cancelled) {
+        throw FLIGHT_ABORT;
+      }
+      bird.classList.remove('is-airborne');
+
+      const distance = randomBetween(
+        options.minDistance || 45,
+        options.maxDistance || 150
+      );
+      const preferred = options.direction || (Math.random() < 0.5 ? -1 : 1);
+      let facing = preferred;
+      let targetX = from.x + distance * facing;
+      if (targetX < area.minX + 4 || targetX > area.maxX - 4) {
+        facing = -facing;
+        targetX = from.x + distance * facing;
+      }
+      targetX = Math.max(area.minX, Math.min(area.maxX, targetX));
+
+      if (Math.abs(targetX - from.x) < 18) {
+        const opposite = from.x - targetX >= 0 ? area.maxX : area.minX;
+        targetX = opposite;
+        facing = targetX < from.x ? -1 : 1;
+      }
+      if (Math.abs(targetX - from.x) < 18) {
+        setChatBirdAnimation(bird, 'idle', { speed: 1 });
+        const ok = await sleepFlight(flight, 900);
+        if (!ok) {
+          throw FLIGHT_ABORT;
+        }
+        return from;
+      }
+
+      if (facing !== flightFacing) {
+        await turnChatBird(flight, bird, facing, {
+          pos: from,
+          scale: 1,
+          speed: randomBetween(2.1, 2.6),
+        });
+      }
+      if (flight.cancelled) {
+        throw FLIGHT_ABORT;
+      }
+
+      setChatBirdAnimation(bird, 'walk', {
+        speed: randomBetween(1.05, 1.35),
+      });
+      const walkDistance = Math.abs(targetX - from.x);
+      const duration = Math.max(700, (walkDistance / randomBetween(60, 88)) * 1000);
+      const target = { x: targetX, y: from.y };
+      const steps = 5;
+      const keyframes = [];
+      for (let i = 0; i <= steps; i += 1) {
+        const t = i / steps;
+        const x = from.x + (targetX - from.x) * t;
+        const bob = i === 0 || i === steps
+          ? 0
+          : Math.abs(Math.sin((i / steps) * Math.PI * 2)) * 1.3;
+        const tilt = i === 0 || i === steps
+          ? 0
+          : Math.sin((i / steps) * Math.PI) * 1.4 * flightFacing;
+        keyframes.push({
+          transform: chatBirdTransform({ x, y: from.y - bob }, flightFacing, 1, tilt),
+          offset: t,
+        });
+      }
+      placeChatBird(bird, target, flightFacing, 1, 0);
+      await animateChatBird(flight, bird, keyframes, {
+        duration,
+        easing: 'linear',
+      });
+      if (flight.cancelled) {
+        throw FLIGHT_ABORT;
+      }
+      placeChatBird(bird, target, flightFacing, 1, 0);
+      return target;
+    }
+
+    function groundActionWeights(player) {
+      const hunger = Math.max(0, Math.min(100, Number(player && player.hunger) || 0));
+      const personality = player && player.personality;
+      const weights = { peck: 30, walk: 28, idle: 20, coo: 22 };
+
+      if (hunger >= 80) {
+        weights.peck += 26;
+        weights.idle -= 6;
+      } else if (hunger >= 40) {
+        weights.peck += 10;
+      }
+
+      if (personality === 'grumpy') {
+        weights.peck += 12;
+        weights.coo -= 6;
+      } else if (personality === 'affectionate') {
+        weights.coo += 14;
+        weights.peck -= 4;
+      } else if (personality === 'chaotic') {
+        weights.walk += 14;
+        weights.idle -= 6;
+      } else if (personality === 'lazy') {
+        weights.idle += 16;
+        weights.walk -= 6;
+      } else if (personality === 'dramatic') {
+        weights.coo += 12;
+        weights.peck -= 2;
+      }
+
+      return weights;
+    }
+
+    function pickGroundAction(weights, previous) {
+      const entries = Object.entries(weights).filter(([name, weight]) => (
+        weight > 0 && name !== previous
+      ));
+      const pool = entries.length > 0
+        ? entries
+        : Object.entries(weights).filter(([, weight]) => weight > 0);
+      const total = pool.reduce((sum, [, weight]) => sum + weight, 0);
+      let roll = Math.random() * total;
+      for (const [name, weight] of pool) {
+        roll -= weight;
+        if (roll <= 0) {
+          return name;
+        }
+      }
+      return pool.length > 0 ? pool[0][0] : 'idle';
+    }
+
+    async function performGroundAction(flight, bird, action, from, area, options = {}) {
+      if (flight.cancelled) {
+        throw FLIGHT_ABORT;
+      }
+      bird.classList.remove('is-airborne');
+
+      if (action === 'walk') {
+        return walkChatBird(flight, bird, from, area, options);
+      }
+
+      if (action === 'peck') {
+        setChatBirdAnimation(bird, 'peck', {
+          speed: options.speed || randomBetween(1.08, 1.35),
+        });
+        const ok = await sleepFlight(flight, randomBetween(1600, 2900));
+        if (!ok) {
+          throw FLIGHT_ABORT;
+        }
+      } else if (action === 'coo') {
+        setChatBirdAnimation(bird, 'coo', { speed: 1 });
+        const ok = await sleepFlight(flight, randomBetween(2300, 3200));
+        if (!ok) {
+          throw FLIGHT_ABORT;
+        }
+      } else {
+        setChatBirdAnimation(bird, 'idle', { speed: 1 });
+        const ok = await sleepFlight(flight, randomBetween(1500, 3100));
+        if (!ok) {
+          throw FLIGHT_ABORT;
+        }
+      }
+
+      return from;
+    }
+
+    async function runGroundSequence(flight, bird, startPos, area, options = {}) {
+      let pos = { ...startPos };
+      let actions = Array.isArray(options.actions) ? options.actions.slice() : [];
+
+      if (actions.length === 0) {
+        const weights = groundActionWeights(lastPigeonData);
+        const count = options.count
+          || (Math.random() < 0.4 ? 1 : Math.random() < 0.8 ? 2 : 3);
+        let previous = '';
+        for (let i = 0; i < count; i += 1) {
+          const action = pickGroundAction(weights, previous);
+          actions.push(action);
+          previous = action;
+        }
+      }
+
+      for (const action of actions) {
+        if (flight.cancelled) {
+          throw FLIGHT_ABORT;
+        }
+        pos = await performGroundAction(flight, bird, action, pos, area);
+      }
+
+      return pos;
+    }
+
+    function chooseFlightPattern() {
+      const options = [
+        { name: 'roam', weight: 26 },
+        { name: 'perch', weight: 32 },
+        { name: 'stroll', weight: 24 },
+        { name: 'dash', weight: 18 },
+      ];
+      const available = options.filter((option) => option.name !== lastFlightPattern);
+      const pool = available.length > 0 ? available : options;
+      const total = pool.reduce((sum, option) => sum + option.weight, 0);
+      let roll = Math.random() * total;
+      let chosen = pool[pool.length - 1].name;
+      for (const option of pool) {
+        roll -= option.weight;
+        if (roll <= 0) {
+          chosen = option.name;
+          break;
+        }
+      }
+      lastFlightPattern = chosen;
+      return chosen;
+    }
+
+    async function runRoamPattern(flight, bird, area, home) {
+      const legs = 3 + Math.floor(randomBetween(0, 3));
+      let pos = { ...home };
+      let target = randomPointInArea(area, { from: pos, minDist: 120 });
+      await launchTo(flight, bird, pos, target, area);
+      pos = target;
+
+      for (let i = 1; i < legs; i += 1) {
+        target = randomPointInArea(area, { from: pos, minDist: 105 });
+        await flyTo(flight, bird, pos, target, area, {
+          bend: randomBetween(-0.38, 0.38),
+          lift: -randomBetween(0.05, 0.3) * Math.min(240, area.height * 0.5),
+        });
+        pos = target;
+      }
+
+      await flyTo(flight, bird, pos, home, area, {
+        scaleTo: CHAT_PERCH_SCALE,
+        pace: randomBetween(200, 280),
+      });
+    }
+
+    async function runPerchPattern(flight, bird, area, home) {
+      const stops = Math.random() < 0.55 ? 1 : 2;
+      let target = randomPointInArea(area, { from: home, minDist: 110, ground: true });
+      await launchTo(flight, bird, home, target, area);
+      let pos = target;
+
+      for (let stop = 0; stop < stops; stop += 1) {
+        if (stop > 0) {
+          const next = randomPointInArea(area, {
+            from: pos,
+            minDist: 90,
+            ground: true,
+          });
+          await flyTo(flight, bird, pos, next, area, {
+            duration: randomBetween(1000, 2300),
+          });
+          pos = next;
+        }
+        pos = await runGroundSequence(flight, bird, pos, area, {
+          count: stop < stops - 1 ? 1 : undefined,
+        });
+      }
+
+      await flyTo(flight, bird, pos, home, area, {
+        scaleTo: CHAT_PERCH_SCALE,
+        pace: randomBetween(200, 280),
+      });
+    }
+
+    async function runStrollPattern(flight, bird, area, home) {
+      const target = randomPointInArea(area, {
+        from: home,
+        minDist: 100,
+        ground: true,
+      });
+      await launchTo(flight, bird, home, target, area);
+      let pos = target;
+
+      const opening = Math.random() < 0.55 ? 'peck' : pickGroundAction(
+        groundActionWeights(lastPigeonData),
+        'walk'
+      );
+      const startAction = opening === 'walk' ? 'peck' : opening;
+      pos = await performGroundAction(flight, bird, startAction, pos, area);
+
+      const firstDirection = -flightFacing;
+      await turnChatBird(flight, bird, firstDirection, {
+        pos,
+        scale: 1,
+        speed: randomBetween(2.1, 2.7),
+      });
+      if (flight.cancelled) {
+        throw FLIGHT_ABORT;
+      }
+      pos = await walkChatBird(flight, bird, pos, area, {
+        direction: firstDirection,
+        minDistance: 55,
+        maxDistance: 140,
+      });
+
+      const afterWalk = pickOne(['peck', 'coo', 'idle', 'peck']);
+      pos = await performGroundAction(flight, bird, afterWalk, pos, area);
+
+      if (Math.random() < 0.6) {
+        const secondDirection = -flightFacing;
+        await turnChatBird(flight, bird, secondDirection, {
+          pos,
+          scale: 1,
+          speed: randomBetween(2.1, 2.7),
+        });
+        if (flight.cancelled) {
+          throw FLIGHT_ABORT;
+        }
+        pos = await walkChatBird(flight, bird, pos, area, {
+          direction: secondDirection,
+          minDistance: 40,
+          maxDistance: 120,
+        });
+        pos = await performGroundAction(flight, bird, 'peck', pos, area);
+      }
+
+      await flyTo(flight, bird, pos, home, area, {
+        scaleTo: CHAT_PERCH_SCALE,
+        pace: randomBetween(200, 280),
+      });
+    }
+
+    async function runDashPattern(flight, bird, area, home) {
+      const target = randomPointInArea(area, {
+        from: home,
+        minDist: 80,
+        ground: Math.random() < 0.6,
+      });
+      await launchTo(flight, bird, home, target, area, {
+        duration: randomBetween(800, 1800),
+      });
+      let pos = target;
+
+      if (Math.random() < 0.6) {
+        const action = pickOne(['peck', 'peck', 'idle', 'coo']);
+        pos = await performGroundAction(flight, bird, action, pos, area);
+      }
+
+      await flyTo(flight, bird, pos, home, area, {
+        scaleTo: CHAT_PERCH_SCALE,
+        pace: randomBetween(220, 320),
+      });
+    }
+
+    async function runFlightEpisode(flight, bird) {
+      const area = getChatFlightArea(bird);
+      const home = getChatHomePosition(bird);
+      if (!home) {
+        throw FLIGHT_ABORT;
+      }
+
+      const pattern = chooseFlightPattern();
+      if (pattern === 'perch') {
+        await runPerchPattern(flight, bird, area, home);
+      } else if (pattern === 'stroll') {
+        await runStrollPattern(flight, bird, area, home);
+      } else if (pattern === 'dash') {
+        await runDashPattern(flight, bird, area, home);
+      } else {
+        await runRoamPattern(flight, bird, area, home);
+      }
+    }
+
+    function flightKey(pigeon) {
+      const hunger = Math.max(0, Math.min(100, Number(pigeon.hunger) || 0));
+      return String(pigeon.personality || '') + ':' + pigeonHungerBand(hunger);
+    }
+
+    function syncFlightPigeon(pigeon) {
+      lastPigeonData = pigeon;
+
+      if (!flightLayer) {
+        return;
+      }
+
+      if (!pigeon || pigeon.status !== 'active') {
+        if (flying) {
+          return;
+        }
+        pendingFlightRequest = false;
+        flightLayer.replaceChildren();
+        flightPigeon = null;
+        flightPigeonKey = '';
+        return;
+      }
+
+      const key = flightKey(pigeon);
+      if (flightPigeon && key === flightPigeonKey) {
+        return;
+      }
+      if (flying) {
+        // La nuova fame/personalità verrà applicata al rientro.
+        return;
+      }
+
+      const hunger = Math.max(0, Math.min(100, Number(pigeon.hunger) || 0));
+      const bird = buildPigeonLottie('chat-flight-bird', 'idle', {
+        personality: pigeon.personality,
+        hunger,
+      });
+      bird.setAttribute('aria-hidden', 'true');
+      flightLayer.replaceChildren(bird);
+      flightPigeon = bird;
+      flightPigeonKey = key;
+      if (!perchChatBird(bird)) {
+        placeChatBird(bird, { x: 0, y: 0 }, flightFacing, CHAT_PERCH_SCALE, 0);
+        bird.classList.remove('is-flying');
+      }
+      preloadPigeonLottie(bird, ['fly', 'walk', 'peck']);
+      window.setTimeout(() => {
+        preloadPigeonLottie(bird, ['turn', 'coo']);
+      }, 1600);
+      scheduleChatFlight();
+    }
+
+    function finishChatFlight() {
+      flying = false;
+      if (activeFlight) {
+        activeFlight = null;
+      }
+      if (flightPigeon) {
+        flightPigeon.classList.remove(
+          'is-airborne',
+          'is-pecking',
+          'is-walking',
+          'is-cooing',
+          'is-idling'
+        );
+      }
+      syncFlightPigeon(lastPigeonData);
+      if (flightPigeon && !perchChatBird(flightPigeon)) {
+        flightPigeon.classList.remove('is-flying');
+      }
+      if (pendingFlightRequest) {
+        pendingFlightRequest = false;
+        window.setTimeout(() => {
+          if (!flying && flightPigeon) {
+            flyChatPigeon();
+          }
+        }, 60);
+        return;
+      }
+      scheduleChatFlight();
+    }
+
+    function requestChatFlight() {
+      if (!flightPigeon || !lastPigeonData || lastPigeonData.status !== 'active') {
+        return;
+      }
+      if (flying) {
+        // Già fuori: interrompi il giro e riparti dal posatoio.
+        pendingFlightRequest = true;
+        if (activeFlight) {
+          cancelActiveFlight();
+        }
+        return;
+      }
+      flyChatPigeon();
+    }
+
+    function flyChatPigeon() {
+      if (flying || !flightPigeon || document.visibilityState === 'hidden') {
+        return;
+      }
+      if (!lastPigeonData || lastPigeonData.status !== 'active') {
+        return;
+      }
+
+      const home = panelEl.querySelector('.pigeon-strip-dovecote')
+        || panelEl.querySelector('[data-pigeon-fly]');
+      if (!home) {
+        return;
+      }
+
+      window.clearTimeout(autoFlightTimer);
+      autoFlightTimer = null;
+
+      const bird = flightPigeon;
+      const flight = {
+        cancelled: false,
+        animations: new Set(),
+        timers: new Set(),
+        wakers: new Set(),
+      };
+      activeFlight = flight;
+      flying = true;
+
+      let finished = false;
+      const done = () => {
+        if (finished) {
+          return;
+        }
+        finished = true;
+        if (activeFlight === flight) {
+          activeFlight = null;
+        }
+        finishChatFlight();
+      };
+
+      if (reduceMotion.matches || typeof bird.animate !== 'function') {
+        const homePos = getChatHomePosition(bird) || { x: 0, y: 0 };
+        placeChatBird(bird, homePos, flightFacing, CHAT_PERCH_SCALE, 0);
+        bird.classList.add('is-flying');
+
+        if (typeof bird.animate !== 'function') {
+          sleepFlight(flight, 900).then(done, done);
+          return;
+        }
+
+        const hopFrames = [
+          { transform: chatBirdTransform(homePos, flightFacing, CHAT_PERCH_SCALE, 0) },
+          {
+            transform: chatBirdTransform(
+              { x: homePos.x, y: homePos.y - 10 },
+              flightFacing,
+              CHAT_PERCH_SCALE,
+              0
+            ),
+            offset: 0.25,
+          },
+          {
+            transform: chatBirdTransform(
+              { x: homePos.x, y: homePos.y - 10 },
+              flightFacing,
+              CHAT_PERCH_SCALE,
+              0
+            ),
+            offset: 0.7,
+          },
+          { transform: chatBirdTransform(homePos, flightFacing, CHAT_PERCH_SCALE, 0) },
+        ];
+        animateChatBird(flight, bird, hopFrames, {
+          duration: 1600,
+          easing: 'ease-in-out',
+        }).then(done, done);
+        return;
+      }
+
+      (async () => {
+        try {
+          await runFlightEpisode(flight, bird);
+        } catch (error) {
+          // Volo interrotto (scheda nascosta) o imprevisto: il piccione rientra.
+        } finally {
+          done();
+        }
+      })();
+    }
+
+    function nextFlightDelay() {
+      if (autoFlights === 0) {
+        return randomBetween(2800, 6000);
+      }
+
+      // Il piccione resta appollaiato fuori: le pause sono brevi, con qualche
+      // sosta più lunga ogni tanto.
+      const mood = Math.random();
+      if (mood < 0.58) {
+        return randomBetween(3500, 8500);
+      }
+      if (mood < 0.87) {
+        return randomBetween(8500, 16000);
+      }
+
+      return randomBetween(16000, 28000);
+    }
+
+    function scheduleChatFlight() {
+      window.clearTimeout(autoFlightTimer);
+      autoFlightTimer = null;
+      if (reduceMotion.matches || !flightPigeon) {
+        return;
+      }
+      if (document.visibilityState === 'hidden') {
+        return;
+      }
+
+      autoFlightTimer = window.setTimeout(() => {
+        autoFlightTimer = null;
+        autoFlights += 1;
+        if (document.visibilityState === 'visible' && flightPigeon && !flying) {
+          flyChatPigeon();
+        }
+        if (!flying) {
+          scheduleChatFlight();
+        }
+      }, nextFlightDelay());
+    }
+
+    function renderPigeon(pigeon) {
+      const signature = JSON.stringify(pigeon);
+      if (signature === lastPigeonSignature) {
+        return;
+      }
+      lastPigeonSignature = signature;
+      syncFlightPigeon(pigeon);
+      panelEl.replaceChildren();
+
+      if (pigeon && pigeon.status === 'active' && pigeon.name) {
+        pigeonName = pigeon.name;
+        document.querySelectorAll('.log-pigeon .log-author').forEach((author) => {
+          author.textContent = pigeonName;
+        });
+      }
+
+      if (chatStatus !== 'accepted') {
+        const strip = el('div', 'pigeon-strip pigeon-strip-pending');
+        const main = el('div', 'pigeon-strip-main');
+        main.appendChild(buildDovecoteBadge());
+        const copy = el('div', 'pigeon-strip-copy');
+        copy.appendChild(el('p', 'pigeon-strip-kicker', t('js.nest_locked_kicker')));
+        copy.appendChild(el('p', 'pigeon-strip-name', t('js.nest_locked_name')));
+        const lockedKey = chatStatus === 'none'
+          ? 'js.nest_locked_none'
+          : (chatStatus === 'pending'
+              ? 'js.nest_locked_pending'
+              : (chatStatus === 'declined'
+                  ? 'js.nest_locked_declined'
+                  : 'js.nest_locked_blocked'));
+        copy.appendChild(el('p', 'pigeon-strip-sub muted', t(lockedKey)));
+        main.appendChild(copy);
+        strip.appendChild(main);
+        panelEl.appendChild(strip);
+        return;
+      }
+
+      if (!pigeon) {
+        const strip = el('div', 'pigeon-strip');
+        const main = el('div', 'pigeon-strip-main');
+        main.appendChild(buildDovecoteBadge());
+        const copy = el('div', 'pigeon-strip-copy');
+        copy.appendChild(el('p', 'pigeon-strip-kicker', t('js.strip_empty_kicker')));
+        copy.appendChild(el('p', 'pigeon-strip-name', t('js.strip_empty_name')));
+        copy.appendChild(el('p', 'pigeon-strip-sub muted', t('js.strip_empty_sub')));
+        main.appendChild(copy);
+        strip.appendChild(main);
+        const actions = el('div', 'pigeon-strip-actions');
+        actions.appendChild(actionButton('request', t('js.adopt'), 'btn btn-primary btn-small'));
+        actions.appendChild(nidoLink());
+        strip.appendChild(actions);
+        panelEl.appendChild(strip);
+        return;
+      }
+
+      if (pigeon.status === 'pending') {
+        const strip = el('div', 'pigeon-strip pigeon-strip-pending');
+        const main = el('div', 'pigeon-strip-main');
+        main.appendChild(buildDovecoteBadge());
+        const copy = el('div', 'pigeon-strip-copy');
+        copy.appendChild(el('p', 'pigeon-strip-kicker', t('js.strip_pending_kicker')));
+        copy.appendChild(el('p', 'pigeon-strip-name', pigeon.requested_by_me
+          ? t('js.waiting_for', { username: otherUser })
+          : t('js.wants_pigeon', { username: otherUser })));
+        copy.appendChild(el('p', 'pigeon-strip-sub muted', pigeon.requested_by_me
+          ? t('js.pending_waiting_sub')
+          : t('js.pending_wants_sub')));
+        main.appendChild(copy);
+        strip.appendChild(main);
+
+        const actions = el('div', 'pigeon-strip-actions');
+        if (pigeon.requested_by_me) {
+          actions.appendChild(actionButton('cancel', t('js.cancel'), 'btn btn-ghost btn-small'));
+        } else {
+          actions.appendChild(actionButton('decline', t('js.decline'), 'btn btn-ghost btn-small'));
+          actions.appendChild(actionButton('accept', t('js.accept'), 'btn btn-primary btn-small'));
+        }
+        actions.appendChild(nidoLink());
+        strip.appendChild(actions);
+        panelEl.appendChild(strip);
+        return;
+      }
+
+      const hunger = Math.max(0, Math.min(100, Number(pigeon.hunger) || 0));
+      const strip = el('div', 'pigeon-strip pigeon-strip-active');
+      const main = el('div', 'pigeon-strip-main');
+
+      const home = el('button', 'pigeon-strip-dovecote');
+      home.type = 'button';
+      home.dataset.pigeonFly = 'true';
+      home.title = t('js.fly');
+      home.setAttribute('aria-label', t('js.fly_aria', {
+        name: pigeon.name || t('js.fly_default_name'),
+      }));
+      home.appendChild(buildDovecote());
+      main.appendChild(home);
+
+      const copy = el('div', 'pigeon-strip-copy');
+      copy.appendChild(el('p', 'pigeon-strip-kicker', t('js.strip_active_kicker')));
+      const nameLine = el('p', 'pigeon-strip-name');
+      nameLine.appendChild(document.createTextNode(pigeon.name || t('js.pigeon_fallback_name')));
+      nameLine.appendChild(el('span', 'pigeon-strip-personality',
+        ' · ' + (PERSONALITIES[pigeon.personality] || t('js.unknown_personality'))));
+      copy.appendChild(nameLine);
+
+      const hungerRow = el('div', 'pigeon-strip-hunger');
+      hungerRow.appendChild(el('span', 'pigeon-strip-hunger-label', t('js.hunger_label', { percent: hunger })));
+      const hungerWrap = el('div', 'hunger hunger-compact');
+      const track = el('div', 'hunger-track');
+      const bar = el('progress', 'hunger-bar '
+        + (hunger >= 80 ? 'hunger-high' : hunger >= 40 ? 'hunger-mid' : 'hunger-low'));
+      bar.max = 100;
+      bar.value = hunger;
+      bar.setAttribute('aria-label', t('js.hunger_aria', { percent: hunger }));
+      track.appendChild(bar);
+      hungerWrap.appendChild(track);
+      hungerRow.appendChild(hungerWrap);
+      copy.appendChild(hungerRow);
+      main.appendChild(copy);
+      strip.appendChild(main);
+
+      const actions = el('div', 'pigeon-strip-actions');
+      actions.appendChild(actionButton('feed', t('js.feed'), 'btn btn-green btn-small'));
+      const flyButton = el('button', 'btn btn-ghost btn-small', t('js.fly'));
+      flyButton.type = 'button';
+      flyButton.dataset.pigeonFly = 'true';
+      actions.appendChild(flyButton);
+      actions.appendChild(nidoLink());
+      strip.appendChild(actions);
+      panelEl.appendChild(strip);
+
+      if (flightPigeon && !flying) {
+        perchChatBird(flightPigeon);
+      }
+    }
+
+    async function performPigeonAction(action, button) {
+      const label = button.textContent;
+      button.disabled = true;
+      button.textContent = '…';
+
+      try {
+        const data = await apiRequest(pigeonUrl, {
+          body: { with: otherUser, action },
+          csrf,
+        });
+        lastPigeonSignature = '';
+        renderPigeon(data.pigeon === undefined ? null : data.pigeon);
+        hideNote();
+        pollNow();
+      } catch (error) {
+        if (error.status === 401) {
+          goToLogin();
+          return;
+        }
+        showNote(error.message);
+        button.disabled = false;
+        button.textContent = label;
+        pollNow();
+      }
+    }
+
+    panelEl.addEventListener('click', (event) => {
+      const flyTrigger = event.target.closest('[data-pigeon-fly]');
+      if (flyTrigger) {
+        event.preventDefault();
+        requestChatFlight();
+        return;
+      }
+
+      const button = event.target.closest('[data-action]');
+      if (!button || button.disabled) {
+        return;
+      }
+      performPigeonAction(button.dataset.action, button);
+    });
+
+    // --- Composer ---------------------------------------------------------
+
+    input.addEventListener('input', () => {
+      saveDraft();
+      queueTypingFromInput();
+    });
+
+    form.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      const content = input.value.trim();
+      if (content === '' || !chatCanSend) {
+        return;
+      }
+
+      const isEditing = editingMessage !== null;
+      const replyId = !isEditing && replyTarget ? replyTarget.id : null;
+      submitBtn.disabled = true;
+      window.clearTimeout(typingStopTimer);
+      sendTyping(false, true);
+      try {
+        if (isEditing) {
+          const data = await apiRequest(messagesUrl, {
+            body: {
+              with: otherUser,
+              action: 'edit',
+              message_id: editingMessage.id,
+              content,
+            },
+            csrf,
+          });
+          if (data.message) {
+            updateMessage(data.message);
+          }
+          resetComposerContext(false);
+          input.value = '';
+          saveDraft();
+          hideNote();
+          pollNow();
+        } else {
+          const body = { with: otherUser, content };
+          if (replyId) {
+            body.reply_to_id = replyId;
+          }
+          const data = await apiRequest(messagesUrl, { body, csrf });
+          const nextStatus = data.chat && data.chat.status
+            ? String(data.chat.status)
+            : chatStatus;
+          if (nextStatus !== chatStatus) {
+            window.location.reload();
+            return;
+          }
+          applyChatState(data.chat);
+          input.value = '';
+          resetComposerContext(false);
+          saveDraft();
+          hideNote();
+          pollNow();
+        }
+      } catch (error) {
+        if (error.status === 401) {
+          goToLogin();
+          return;
+        }
+        showNote(error.message);
+        pollNow();
+      } finally {
+        submitBtn.disabled = !chatCanSend;
+        input.focus();
+      }
+    });
+
+    // --- Avvio ------------------------------------------------------------
+
+    restoreDraft();
+
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'hidden') {
+        sendTyping(false, true);
+        if (canPollHidden()) {
+          startPolling();
+        } else {
+          stopPolling();
+        }
+      } else {
+        startPolling();
+      }
+    });
+
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'hidden') {
+        window.clearTimeout(autoFlightTimer);
+        autoFlightTimer = null;
+        if (activeFlight) {
+          cancelActiveFlight();
+        }
+      } else if (flightPigeon && !flying) {
+        scheduleChatFlight();
+      }
+    });
+
+    if (document.visibilityState === 'hidden') {
+      if (canPollHidden()) {
+        startPolling();
+      } else {
+        paused = true;
+      }
+    } else {
+      startPolling();
+    }
+  }
+})();

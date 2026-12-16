@@ -1,0 +1,90 @@
+name: Deploy
+
+# Deploy via FTP su push in main oppure manualmente da Actions → Deploy → Run workflow.
+# L'app vive in https://miodominio.ext/pigeon, quindi in config.php sul server
+# deve esserci: define('BASE_URL', '/pigeon');
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Dry run: mostra i file senza caricarli'
+        type: boolean
+        default: false
+
+# Un solo deploy alla volta per branch; non interrompe un upload in corso.
+concurrency:
+  group: deploy-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Setup PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.1'
+          coverage: none
+
+      - name: Lint PHP
+        run: find . -name '*.php' -not -path './.git/*' -print0 | xargs -0 -n1 php -l
+
+      - name: Test
+        run: php tests/run.php
+
+      # Conserva lo stato del deploy per aggiornamenti incrementali e per
+      # rimuovere dal server i file eliminati dal repository.
+      - name: Cache stato deploy
+        uses: actions/cache@v6
+        with:
+          path: .ftp-deploy-sync-state.json
+          key: ftp-state-${{ github.ref_name }}-${{ github.run_id }}
+          restore-keys: |
+            ftp-state-${{ github.ref_name }}-
+
+      - name: Deploy via FTP
+        uses: SamKirkland/FTP-Deploy-Action@v4.4.0
+        with:
+          server: ${{ secrets.FTP_SERVER }}
+          username: ${{ secrets.FTP_USERNAME }}
+          password: ${{ secrets.FTP_PASSWORD }}
+          port: ${{ vars.FTP_PORT || 21 }}
+          protocol: ${{ vars.FTP_PROTOCOL || 'ftps' }}
+          # strict verifica il certificato TLS; usa loose solo se l'hosting
+          # presenta un certificato FTP non valido.
+          security: ${{ vars.FTP_SECURITY || 'strict' }}
+          local-dir: ./
+          # Cartella remota: adatta la variabile se il tuo hosting usa www/,
+          # httpdocs/ o se l'FTP è già chrootato sulla radice del sito.
+          server-dir: ${{ vars.FTP_SERVER_DIR || 'public_html/pigeon/' }}
+          dangerous-clean-slate: false
+          dry-run: ${{ inputs.dry_run || false }}
+          exclude: |
+            **/.git*
+            **/.git*/**
+            .env
+            .env.example
+            config.php
+            config.sample.php
+            docker-compose.yml
+            README.md
+            SECURITY_REVIEW.md
+            preview.html
+            schema.sql
+            migrations/**
+            tests/**
+            assets/pigeon.jpeg
+            .ftp-deploy-sync-state.json
+            .DS_Store
+            *.log
