@@ -238,6 +238,9 @@
     const markReady = () => {
       layer.ready = true;
       host.classList.add('is-lottie-ready');
+      // Segnala che l'animazione ha cambiato ingombro: la chat in fondo
+      // può riallineare lo scroll (vedi pin dopo il caricamento iniziale).
+      host.dispatchEvent(new CustomEvent('pigeon-lottie-ready', { bubbles: true }));
       if (stage.pending === animationName) {
         activatePigeonLottieLayer(stage, animationName);
       }
@@ -2244,7 +2247,8 @@
         return;
       }
 
-      const stick = isNearBottom() || !initialLoadDone;
+      const wasInitialLoad = !initialLoadDone;
+      const stick = isNearBottom() || wasInitialLoad;
       let appended = 0;
 
       for (const message of messages) {
@@ -2293,7 +2297,7 @@
       }
 
       if (stick) {
-        scrollToBottom();
+        scrollToBottom(wasInitialLoad);
       }
     }
 
@@ -2425,9 +2429,19 @@
       return messagesEl.scrollHeight - messagesEl.scrollTop - messagesEl.clientHeight < 80;
     }
 
-    function scrollToBottom() {
+    function scrollToBottom(instant = false) {
       requestAnimationFrame(() => {
+        if (!instant) {
+          messagesEl.scrollTop = messagesEl.scrollHeight;
+          return;
+        }
+        // All'apertura della chat si salta subito in fondo: con
+        // scroll-behavior: smooth il salto verrebbe animato e sembrerebbe
+        // che la chat scorra da sola.
+        const previousBehavior = messagesEl.style.scrollBehavior;
+        messagesEl.style.scrollBehavior = 'auto';
         messagesEl.scrollTop = messagesEl.scrollHeight;
+        messagesEl.style.scrollBehavior = previousBehavior;
       });
     }
 
@@ -4534,6 +4548,21 @@
         keepMessagesAtBottom = isNearBottom();
       }
     }, { passive: true });
+
+    // Sticker Lottie e font cambiano altezza dopo il primo render: se
+    // l'utente è ancora in fondo, riallinea senza animazione.
+    messagesEl.addEventListener('pigeon-lottie-ready', () => {
+      if (keepMessagesAtBottom) {
+        pinMessagesToBottomNow();
+      }
+    });
+    if (document.fonts && document.fonts.ready) {
+      document.fonts.ready.then(() => {
+        if (keepMessagesAtBottom) {
+          pinMessagesToBottomNow();
+        }
+      });
+    }
     root.addEventListener('focusout', () => {
       window.setTimeout(resetPageScrollOnKeyboardClose, 80);
     });
