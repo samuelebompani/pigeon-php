@@ -878,6 +878,14 @@
     const composerContext = root.querySelector('[data-composer-context]');
     const composerContextLabel = root.querySelector('[data-composer-context-label]');
     const composerContextCancel = root.querySelector('[data-composer-context-cancel]');
+    const pinnedBanner = root.querySelector('[data-pinned-banner]');
+    const pinnedTextEl = root.querySelector('[data-pinned-text]');
+    const pinnedOpen = root.querySelector('[data-pinned-open]');
+    const pinnedRemove = root.querySelector('[data-pinned-remove]');
+    const stickerToggle = root.querySelector('[data-toggle-stickers]');
+    const stickerPicker = root.querySelector('[data-sticker-picker]');
+    const stickerNames = ['idle', 'fly', 'peck', 'coo', 'turn', 'walk'];
+    let stickerPickerBuilt = false;
     const defaultSubmitLabel = submitBtn.textContent;
     const REACTION_EMOJIS = ['❤️', '😂', '😮', '😢', '👍', '🐦'];
     const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
@@ -892,6 +900,9 @@
       chatCanSend = chat.can_send === true;
       input.disabled = !chatCanSend;
       submitBtn.disabled = !chatCanSend;
+      if (stickerToggle) {
+        stickerToggle.disabled = !chatCanSend;
+      }
       form.classList.toggle('is-disabled', !chatCanSend);
       if (chatCanSend) {
         input.placeholder = defaultPlaceholder;
@@ -929,6 +940,10 @@
     let editDraftBefore = '';
     let focusUsed = false;
     let activePicker = null;
+    let activeMenu = null;
+    let pinnedMessage = null;
+    let firstUnreadId = 0;
+    let dividerPlaced = false;
     let lastTypingSentAt = 0;
     let typingStopTimer = null;
     let searchDebounce = null;
@@ -1026,6 +1041,9 @@
           notifyIncoming(incoming);
         }
 
+        if (lastId === 0 && Number(data.first_unread_id) > 0) {
+          firstUnreadId = Number(data.first_unread_id);
+        }
         appendMessages(incoming);
         focusUsed = true;
         if (Array.isArray(data.changes)) {
@@ -1033,6 +1051,7 @@
         }
         updateReceipts(data.receipts);
         setPartnerTyping(data.typing === true);
+        renderPinned(data.pinned === undefined ? null : data.pinned);
         renderPigeon(data.pigeon);
         backoff = 0;
         if (!hidden) {
@@ -1176,6 +1195,23 @@
         .trim();
     }
 
+    function stickerLabel(sticker) {
+      return t('sticker.' + sticker);
+    }
+
+    function messagePreviewText(message) {
+      if (!message) {
+        return '';
+      }
+      if (message.is_deleted || message.is_expired) {
+        return message.is_expired ? t('js.expired_message') : t('js.deleted_message');
+      }
+      if (message.sticker) {
+        return t('js.sticker_label', { name: stickerLabel(message.sticker) });
+      }
+      return plainMessageText(message.content);
+    }
+
     function messageAuthorName(message) {
       if (!message) {
         return '';
@@ -1203,7 +1239,8 @@
     }
 
     function canEditMessage(message) {
-      if (!message || message.is_pigeon || message.author !== me || message.is_deleted) {
+      if (!message || message.is_pigeon || message.author !== me
+        || message.is_deleted || message.sticker) {
         return false;
       }
       const created = Date.parse(message.created_at);
@@ -1280,9 +1317,29 @@
       if (!message || !Number.isInteger(message.id) || !messageCache.has(message.id)) {
         return;
       }
-      messageCache.set(message.id, message);
       const oldRow = messagesEl.querySelector('.log-entry[data-message-id="' + message.id + '"]');
+      if (message.is_expired) {
+        messageCache.delete(message.id);
+        if (oldRow) {
+          oldRow.remove();
+        }
+        if (editingMessage && editingMessage.id === message.id) {
+          resetComposerContext(false);
+          input.value = '';
+        }
+        if (pinnedMessage && pinnedMessage.id === message.id) {
+          renderPinned(null);
+        }
+        return;
+      }
+      messageCache.set(message.id, message);
       if (oldRow) {
+        if (activePicker && oldRow.contains(activePicker)) {
+          closePicker();
+        }
+        if (activeMenu && oldRow.contains(activeMenu)) {
+          closeMenu();
+        }
         oldRow.replaceWith(buildMessage(message));
       }
     }
@@ -1316,6 +1373,19 @@
       removeEmptyState();
       initialLoadDone = true;
 
+      if (!dividerPlaced && firstUnreadId > 0 && focusId === 0) {
+        const rows = [...messagesEl.querySelectorAll('.log-entry')];
+        const target = rows.find((row) => parseInt(row.dataset.messageId || '0', 10) >= firstUnreadId);
+        if (target) {
+          const divider = el('div', 'new-messages-divider');
+          divider.setAttribute('role', 'separator');
+          divider.setAttribute('aria-label', t('js.new_messages'));
+          divider.appendChild(el('span', null, t('js.new_messages')));
+          messagesEl.insertBefore(divider, target);
+          dividerPlaced = true;
+        }
+      }
+
       if (!focusUsed && focusId > 0) {
         const target = messagesEl.querySelector('.log-entry[data-message-id="' + focusId + '"]');
         if (target) {
@@ -1336,10 +1406,12 @@
     function buildMessage(message) {
       const isPigeon = message.is_pigeon === true;
       const isMine = !isPigeon && message.author === me;
+      const hasSticker = !!message.sticker && !message.is_deleted;
 
       const row = el('article', 'log-entry '
         + (isPigeon ? 'log-pigeon' : isMine ? 'log-mine' : 'log-theirs')
-        + (message.is_deleted ? ' is-deleted' : ''));
+        + (message.is_deleted ? ' is-deleted' : '')
+        + (hasSticker ? ' is-sticker' : ''));
       row.dataset.messageId = String(message.id);
 
       const avatar = isPigeon
@@ -1358,6 +1430,12 @@
       if (message.edited_at && !message.is_deleted) {
         meta.appendChild(el('span', 'log-edited', t('js.edited')));
       }
+      if (message.expires_at && !message.is_deleted && !message.is_expired) {
+        const expiring = el('span', 'log-expiring', '⏳');
+        expiring.setAttribute('aria-label', t('js.expiring_message'));
+        expiring.title = t('js.expiring_message');
+        meta.appendChild(expiring);
+      }
       if (isMine) {
         const status = el('span', 'log-status');
         status.dataset.logStatus = '';
@@ -1367,12 +1445,7 @@
       if (!message.is_deleted) {
         actions.appendChild(miniAction('reply', '↩', t('js.reply'), message.id));
         actions.appendChild(miniAction('react', '😊', t('js.react'), message.id));
-        if (canEditMessage(message)) {
-          actions.appendChild(miniAction('edit', '✎', t('js.edit'), message.id));
-        }
-        if (canDeleteMessage(message)) {
-          actions.appendChild(miniAction('delete', '🗑', t('js.delete'), message.id));
-        }
+        actions.appendChild(miniAction('more', '⋯', t('js.more'), message.id));
       }
       meta.appendChild(actions);
       body.appendChild(meta);
@@ -1382,20 +1455,30 @@
         reply.dataset.replyTo = String(message.reply_to.id);
         reply.appendChild(el('strong', 'log-reply-author', replyAuthorName(message.reply_to)));
         reply.appendChild(document.createTextNode(': '));
-        reply.appendChild(el('span', 'log-reply-text',
-          message.reply_to.is_deleted
-            ? t('js.deleted_message')
-            : plainMessageText(message.reply_to.content)));
+        reply.appendChild(el('span', 'log-reply-text', messagePreviewText(message.reply_to)));
         body.appendChild(reply);
       }
 
-      const text = el('p', 'log-text' + (message.is_deleted ? ' is-deleted' : ''));
-      if (message.is_deleted) {
-        text.textContent = t('js.deleted_message');
+      if (hasSticker) {
+        const stickerWrap = el('div', 'log-sticker');
+        const art = buildPigeonLottie('log-sticker-art', message.sticker, {
+          loop: true,
+          autoplay: true,
+        });
+        art.setAttribute('aria-hidden', 'true');
+        stickerWrap.appendChild(art);
+        stickerWrap.appendChild(el('span', 'sr-only',
+          t('js.sticker_label', { name: stickerLabel(message.sticker) })));
+        body.appendChild(stickerWrap);
       } else {
-        appendFormattedText(text, message.content);
+        const text = el('p', 'log-text' + (message.is_deleted ? ' is-deleted' : ''));
+        if (message.is_deleted) {
+          text.textContent = t('js.deleted_message');
+        } else {
+          appendFormattedText(text, message.content);
+        }
+        body.appendChild(text);
       }
-      body.appendChild(text);
 
       if (Array.isArray(message.reactions) && message.reactions.length > 0) {
         const reactions = el('div', 'log-reactions');
@@ -1489,6 +1572,7 @@
 
     function startReply(message) {
       closePicker();
+      closeMenu();
       if (editingMessage) {
         editingMessage = null;
         input.value = editDraftBefore;
@@ -1497,7 +1581,7 @@
       replyTarget = {
         id: message.id,
         author: messageAuthorName(message),
-        preview: plainMessageText(message.is_deleted ? '' : message.content).slice(0, 60),
+        preview: messagePreviewText(message).slice(0, 60),
       };
       updateComposerContext();
       input.focus();
@@ -1508,6 +1592,7 @@
         return;
       }
       closePicker();
+      closeMenu();
       editDraftBefore = input.value;
       replyTarget = null;
       editingMessage = { id: message.id };
@@ -1528,9 +1613,194 @@
       }
     }
 
+    function closeMenu() {
+      if (activeMenu) {
+        activeMenu.remove();
+        activeMenu = null;
+      }
+    }
+
+    function menuItem(action, icon, label, id, extraClass) {
+      const button = el('button', 'message-menu-item' + (extraClass ? ' ' + extraClass : ''));
+      button.type = 'button';
+      button.dataset.messageAction = action;
+      if (id) {
+        button.dataset.messageId = String(id);
+      }
+      button.appendChild(el('span', 'message-menu-icon', icon));
+      button.appendChild(el('span', null, label));
+      return button;
+    }
+
+    function openMessageMenu(message, button) {
+      const wasSame = activeMenu && activeMenu.dataset.menuFor === String(message.id);
+      closeMenu();
+      if (wasSame) {
+        return;
+      }
+      const row = button.closest('.log-entry');
+      const body = row ? row.querySelector('.log-body') : null;
+      if (!body) {
+        return;
+      }
+      const menu = el('div', 'message-menu');
+      menu.dataset.menuFor = String(message.id);
+      menu.appendChild(menuItem('bookmark', '🔖',
+        message.saved ? t('js.unbookmark') : t('js.bookmark'),
+        message.id, message.saved ? 'is-active' : ''));
+      const isPinned = pinnedMessage && pinnedMessage.id === message.id;
+      menu.appendChild(menuItem(isPinned ? 'unpin' : 'pin', '📌',
+        isPinned ? t('js.unpin') : t('js.pin'), message.id));
+      if (canEditMessage(message)) {
+        menu.appendChild(menuItem('edit', '✎', t('js.edit'), message.id));
+      }
+      if (canDeleteMessage(message)) {
+        menu.appendChild(menuItem('delete', '🗑', t('js.delete'), message.id, 'is-danger'));
+      }
+      body.appendChild(menu);
+      activeMenu = menu;
+    }
+
+    function stickerNameLabel(sticker) {
+      return t('sticker.' + sticker);
+    }
+
+    function buildStickerPicker() {
+      if (stickerPickerBuilt || !stickerPicker) {
+        return;
+      }
+      stickerNames.forEach((name) => {
+        const button = el('button', 'sticker-option');
+        button.type = 'button';
+        button.dataset.stickerName = name;
+        const label = stickerNameLabel(name);
+        button.setAttribute('aria-label', t('js.send_sticker', { name: label }));
+        const art = buildPigeonLottie('sticker-option-art', name, {
+          loop: true,
+          autoplay: true,
+        });
+        art.setAttribute('aria-hidden', 'true');
+        button.appendChild(art);
+        button.appendChild(el('span', 'sticker-option-label', label));
+        stickerPicker.appendChild(button);
+      });
+      stickerPickerBuilt = true;
+    }
+
+    function closeStickerPicker() {
+      if (!stickerPicker) {
+        return;
+      }
+      stickerPicker.hidden = true;
+      if (stickerToggle) {
+        stickerToggle.setAttribute('aria-expanded', 'false');
+      }
+    }
+
+    function openStickerPicker() {
+      if (!stickerPicker || !chatCanSend) {
+        return;
+      }
+      buildStickerPicker();
+      closePicker();
+      closeMenu();
+      stickerPicker.hidden = false;
+      if (stickerToggle) {
+        stickerToggle.setAttribute('aria-expanded', 'true');
+      }
+    }
+
+    function renderPinned(pinned) {
+      pinnedMessage = pinned && !pinned.is_deleted && !pinned.is_expired ? pinned : null;
+      if (!pinnedBanner || !pinnedTextEl) {
+        return;
+      }
+      if (!pinnedMessage) {
+        pinnedBanner.hidden = true;
+        pinnedTextEl.textContent = '';
+        return;
+      }
+      pinnedBanner.hidden = false;
+      pinnedTextEl.textContent = messageAuthorName(pinnedMessage) + ': ' + messagePreviewText(pinnedMessage);
+    }
+
+    async function pinMessageAction(action, message) {
+      try {
+        const body = action === 'unpin'
+          ? { with: otherUser, action: 'unpin' }
+          : { with: otherUser, action: 'pin', message_id: message.id };
+        const data = await apiRequest(messagesUrl, { body, csrf });
+        renderPinned(data.pinned === undefined ? null : data.pinned);
+        hideNote();
+        pollNow();
+      } catch (error) {
+        if (error.status === 401) {
+          goToLogin();
+          return;
+        }
+        showNote(error.message);
+      }
+    }
+
+    async function toggleBookmark(message) {
+      const key = 'bookmark:' + message.id;
+      if (pendingActions.has(key)) {
+        return;
+      }
+      pendingActions.add(key);
+      try {
+        const data = await apiRequest(messagesUrl, {
+          body: { with: otherUser, action: 'bookmark', message_id: message.id },
+          csrf,
+        });
+        if (data.message) {
+          updateMessage(data.message);
+        }
+        hideNote();
+        pollNow();
+      } catch (error) {
+        if (error.status === 401) {
+          goToLogin();
+          return;
+        }
+        showNote(error.message);
+      } finally {
+        pendingActions.delete(key);
+      }
+    }
+
+    async function sendSticker(sticker) {
+      if (!chatCanSend || !stickerNames.includes(sticker)) {
+        return;
+      }
+      try {
+        const data = await apiRequest(messagesUrl, {
+          body: { with: otherUser, action: 'send', sticker },
+          csrf,
+        });
+        const nextStatus = data.chat && data.chat.status
+          ? String(data.chat.status)
+          : chatStatus;
+        if (nextStatus !== chatStatus) {
+          window.location.reload();
+          return;
+        }
+        applyChatState(data.chat);
+        hideNote();
+        pollNow();
+      } catch (error) {
+        if (error.status === 401) {
+          goToLogin();
+          return;
+        }
+        showNote(error.message);
+      }
+    }
+
     function openReactionPicker(message, button) {
       const wasSame = activePicker && activePicker.dataset.pickerFor === String(message.id);
       closePicker();
+      closeMenu();
       if (wasSame) {
         return;
       }
@@ -1561,6 +1831,7 @@
       }
       pendingActions.add(key);
       closePicker();
+      closeMenu();
       try {
         const data = await apiRequest(messagesUrl, {
           body: { with: otherUser, action: 'react', message_id: message.id, emoji },
@@ -1761,15 +2032,30 @@
               event.stopPropagation();
               openReactionPicker(message, actionEl);
             }
+          } else if (action === 'more') {
+            event.preventDefault();
+            event.stopPropagation();
+            openMessageMenu(message, actionEl);
           } else if (action === 'reply') {
             event.preventDefault();
+            closeMenu();
             startReply(message);
           } else if (action === 'edit') {
             event.preventDefault();
+            closeMenu();
             startEdit(message);
           } else if (action === 'delete') {
             event.preventDefault();
+            closeMenu();
             deleteMessage(message);
+          } else if (action === 'bookmark') {
+            event.preventDefault();
+            closeMenu();
+            toggleBookmark(message);
+          } else if (action === 'pin' || action === 'unpin') {
+            event.preventDefault();
+            closeMenu();
+            pinMessageAction(action, message);
           }
         }
         return;
@@ -1777,12 +2063,24 @@
       if (activePicker && !event.target.closest('.reaction-picker')) {
         closePicker();
       }
+      if (activeMenu && !event.target.closest('.message-menu')) {
+        closeMenu();
+      }
     });
 
     document.addEventListener('click', (event) => {
       if (activePicker && !event.target.closest('.reaction-picker')
         && !event.target.closest('[data-message-action="react"]')) {
         closePicker();
+      }
+      if (activeMenu && !event.target.closest('.message-menu')
+        && !event.target.closest('[data-message-action="more"]')) {
+        closeMenu();
+      }
+      if (stickerPicker && !stickerPicker.hidden
+        && !event.target.closest('[data-sticker-picker]')
+        && !event.target.closest('[data-toggle-stickers]')) {
+        closeStickerPicker();
       }
     });
 
@@ -1792,13 +2090,65 @@
       }
       if (activePicker) {
         closePicker();
+      } else if (activeMenu) {
+        closeMenu();
+      } else if (stickerPicker && !stickerPicker.hidden) {
+        closeStickerPicker();
       } else if (searchPanel && !searchPanel.hidden) {
         closeSearch();
       }
     });
 
+    if (stickerToggle) {
+      stickerToggle.addEventListener('click', () => {
+        if (!stickerPicker) {
+          return;
+        }
+        if (stickerPicker.hidden) {
+          openStickerPicker();
+        } else {
+          closeStickerPicker();
+        }
+      });
+    }
+    if (stickerPicker) {
+      stickerPicker.addEventListener('click', (event) => {
+        const option = event.target.closest('[data-sticker-name]');
+        if (!option) {
+          return;
+        }
+        event.preventDefault();
+        closeStickerPicker();
+        sendSticker(option.dataset.stickerName);
+      });
+    }
+    if (pinnedOpen) {
+      pinnedOpen.addEventListener('click', () => {
+        if (!pinnedMessage) {
+          return;
+        }
+        const row = messagesEl.querySelector('.log-entry[data-message-id="' + pinnedMessage.id + '"]');
+        if (row) {
+          row.scrollIntoView({ block: 'center' });
+          row.classList.add('is-highlighted');
+          window.setTimeout(() => row.classList.remove('is-highlighted'), 2600);
+        } else {
+          const separator = chatUrl.includes('?') ? '&' : '?';
+          window.location.href = chatUrl + separator + 'm=' + encodeURIComponent(String(pinnedMessage.id));
+        }
+      });
+    }
+    if (pinnedRemove) {
+      pinnedRemove.addEventListener('click', () => {
+        if (pinnedMessage) {
+          pinMessageAction('unpin', pinnedMessage);
+        }
+      });
+    }
+
     if (searchToggle) {
       searchToggle.addEventListener('click', () => {
+        closeStickerPicker();
         if (searchPanel && searchPanel.hidden) {
           openSearch();
         } else {
@@ -2014,35 +2364,31 @@
     function getChatFlightArea(bird) {
       const chatRect = root.getBoundingClientRect();
       const size = bird.offsetWidth || 88;
-      const header = root.querySelector('.chat-head');
-      const headerRect = header ? header.getBoundingClientRect() : chatRect;
-      const panelRect = panelEl.getBoundingClientRect();
       const messagesRect = messagesEl.getBoundingClientRect();
       const composerRect = form.getBoundingClientRect();
 
-      const topEdge = Math.max(
-        headerRect.bottom,
-        panelRect.bottom,
-        messagesRect.top
-      ) - chatRect.top + 4;
+      // Il volo resta dentro la colonna dei messaggi: su desktop esclude il
+      // nido laterale, su mobile parte sotto il pannello del piccione.
+      const minX = Math.max(0, messagesRect.left - chatRect.left + 4);
+      const maxX = Math.max(minX, messagesRect.right - chatRect.left - size - 4);
+      const topEdge = messagesRect.top - chatRect.top + 4;
       const bottomEdge = Math.min(
         messagesRect.bottom,
         composerRect.top
       ) - chatRect.top - size - 4;
 
-      const maxX = Math.max(4, chatRect.width - size - 4);
-      let maxY = Math.max(4, bottomEdge);
+      const maxY = Math.max(4, bottomEdge);
       let minY = Math.max(0, Math.min(topEdge, maxY));
       if (maxY - minY < 80) {
         minY = Math.max(0, maxY - 80);
       }
 
       return {
-        minX: 4,
+        minX,
         maxX,
         minY,
         maxY,
-        width: Math.max(1, maxX - 4),
+        width: Math.max(1, maxX - minX),
         height: Math.max(1, maxY - minY),
         size,
       };
@@ -2065,6 +2411,16 @@
       };
     }
 
+    function getChatPerchScale(bird) {
+      const home = panelEl.querySelector('.pigeon-strip-dovecote')
+        || panelEl.querySelector('[data-pigeon-fly]');
+      if (!home) {
+        return CHAT_PERCH_SCALE;
+      }
+      const width = home.getBoundingClientRect().width || 54;
+      return Math.max(0.42, Math.min(1, (width / 54) * CHAT_PERCH_SCALE));
+    }
+
     function perchChatBird(bird) {
       if (!bird || !bird.isConnected) {
         return false;
@@ -2076,7 +2432,7 @@
 
       bird.classList.add('is-flying');
       bird.classList.remove('is-airborne');
-      placeChatBird(bird, home, flightFacing, CHAT_PERCH_SCALE, 0);
+      placeChatBird(bird, home, flightFacing, getChatPerchScale(bird), 0);
       setChatBirdAnimation(bird, 'idle', { speed: 1 });
       return true;
     }
@@ -2131,6 +2487,8 @@
         y: from.y + dy * 0.66 - ny * bend * dist * 0.55 + lift * 0.75,
       };
 
+      const minX = Math.min(area.minX, from.x, to.x);
+      const maxX = Math.max(area.maxX, from.x, to.x);
       const minY = Math.min(area.minY, from.y, to.y);
       const maxY = Math.max(area.maxY, from.y, to.y);
       const pad = 6;
@@ -2155,7 +2513,7 @@
           + 6 * rest * t * (c2.y - c1.y)
           + 3 * t * t * (to.y - c2.y);
         const clamped = {
-          x: Math.max(area.minX - pad, Math.min(area.maxX + pad, x)),
+          x: Math.max(minX - pad, Math.min(maxX + pad, x)),
           y: Math.max(minY - pad, Math.min(maxY + pad, y)),
         };
         const slope = Math.atan2(ty, Math.max(24, Math.abs(tx))) * (180 / Math.PI);
@@ -2181,11 +2539,12 @@
       const dx = target.x - from.x;
       const facing = Math.abs(dx) > 10 ? (dx < 0 ? -1 : 1) : flightFacing;
       const dist = Math.hypot(dx, target.y - from.y);
+      const perchScale = getChatPerchScale(bird);
 
       if (facing !== flightFacing) {
         await turnChatBird(flight, bird, facing, {
           pos: from,
-          scale: CHAT_PERCH_SCALE,
+          scale: perchScale,
           speed: options.turnSpeed || randomBetween(2.1, 2.7),
         });
       }
@@ -2193,7 +2552,7 @@
         throw FLIGHT_ABORT;
       }
 
-      placeChatBird(bird, from, flightFacing, CHAT_PERCH_SCALE, 0);
+      placeChatBird(bird, from, flightFacing, perchScale, 0);
       bird.classList.add('is-flying', 'is-airborne');
       setChatBirdAnimation(bird, 'fly', {
         speed: options.flySpeed || randomBetween(1, 1.2),
@@ -2203,7 +2562,7 @@
         || Math.max(900, Math.min(3200, (dist / randomBetween(170, 240)) * 1000));
       const keyframes = buildLegKeyframes(from, target, area, {
         facing: flightFacing,
-        scaleFrom: CHAT_PERCH_SCALE,
+        scaleFrom: perchScale,
         scaleTo: 1,
         bend: randomBetween(-0.25, 0.25),
         lift: -randomBetween(0.06, 0.24) * Math.min(240, dist),
@@ -2498,7 +2857,7 @@
       }
 
       await flyTo(flight, bird, pos, home, area, {
-        scaleTo: CHAT_PERCH_SCALE,
+        scaleTo: getChatPerchScale(bird),
         pace: randomBetween(200, 280),
       });
     }
@@ -2527,7 +2886,7 @@
       }
 
       await flyTo(flight, bird, pos, home, area, {
-        scaleTo: CHAT_PERCH_SCALE,
+        scaleTo: getChatPerchScale(bird),
         pace: randomBetween(200, 280),
       });
     }
@@ -2585,7 +2944,7 @@
       }
 
       await flyTo(flight, bird, pos, home, area, {
-        scaleTo: CHAT_PERCH_SCALE,
+        scaleTo: getChatPerchScale(bird),
         pace: randomBetween(200, 280),
       });
     }
@@ -2607,7 +2966,7 @@
       }
 
       await flyTo(flight, bird, pos, home, area, {
-        scaleTo: CHAT_PERCH_SCALE,
+        scaleTo: getChatPerchScale(bird),
         pace: randomBetween(220, 320),
       });
     }
@@ -2673,7 +3032,7 @@
       flightPigeon = bird;
       flightPigeonKey = key;
       if (!perchChatBird(bird)) {
-        placeChatBird(bird, { x: 0, y: 0 }, flightFacing, CHAT_PERCH_SCALE, 0);
+        placeChatBird(bird, { x: 0, y: 0 }, flightFacing, getChatPerchScale(bird), 0);
         bird.classList.remove('is-flying');
       }
       preloadPigeonLottie(bird, ['fly', 'walk', 'peck']);
@@ -2769,7 +3128,8 @@
 
       if (reduceMotion.matches || typeof bird.animate !== 'function') {
         const homePos = getChatHomePosition(bird) || { x: 0, y: 0 };
-        placeChatBird(bird, homePos, flightFacing, CHAT_PERCH_SCALE, 0);
+        const perchScale = getChatPerchScale(bird);
+        placeChatBird(bird, homePos, flightFacing, perchScale, 0);
         bird.classList.add('is-flying');
 
         if (typeof bird.animate !== 'function') {
@@ -2778,12 +3138,12 @@
         }
 
         const hopFrames = [
-          { transform: chatBirdTransform(homePos, flightFacing, CHAT_PERCH_SCALE, 0) },
+          { transform: chatBirdTransform(homePos, flightFacing, perchScale, 0) },
           {
             transform: chatBirdTransform(
               { x: homePos.x, y: homePos.y - 10 },
               flightFacing,
-              CHAT_PERCH_SCALE,
+              perchScale,
               0
             ),
             offset: 0.25,
@@ -2792,12 +3152,12 @@
             transform: chatBirdTransform(
               { x: homePos.x, y: homePos.y - 10 },
               flightFacing,
-              CHAT_PERCH_SCALE,
+              perchScale,
               0
             ),
             offset: 0.7,
           },
-          { transform: chatBirdTransform(homePos, flightFacing, CHAT_PERCH_SCALE, 0) },
+          { transform: chatBirdTransform(homePos, flightFacing, perchScale, 0) },
         ];
         animateChatBird(flight, bird, hopFrames, {
           duration: 1600,

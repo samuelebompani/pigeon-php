@@ -21,6 +21,8 @@ const REPORT_DETAILS_MAX = 1000;
 const MESSAGE_EDIT_WINDOW_S = 900;
 const MESSAGE_SEARCH_MAX = 50;
 const TYPING_EXPIRY_S = 6;
+const MESSAGE_STICKERS = ['idle', 'fly', 'peck', 'coo', 'turn', 'walk'];
+const DISAPPEARING_OPTIONS = [0, 300, 3600, 86400, 604800];
 
 function message_reaction_emojis(): array
 {
@@ -32,6 +34,31 @@ function message_reaction_allowed(string $emoji): bool
     return in_array($emoji, message_reaction_emojis(), true);
 }
 
+function message_sticker_allowed(string $sticker): bool
+{
+    return in_array($sticker, MESSAGE_STICKERS, true);
+}
+
+function message_sticker_label(string $sticker): string
+{
+    return t('sticker.' . (message_sticker_allowed($sticker) ? $sticker : 'idle'));
+}
+
+function disappearing_options(): array
+{
+    return DISAPPEARING_OPTIONS;
+}
+
+function disappearing_option_allowed(int $seconds): bool
+{
+    return in_array($seconds, DISAPPEARING_OPTIONS, true);
+}
+
+function chat_disappearing_label(int $seconds): string
+{
+    return t('disappearing.' . (disappearing_option_allowed($seconds) ? $seconds : 0));
+}
+
 function message_deleted(array $message): bool
 {
     $deleted = $message['deleted_at'] ?? null;
@@ -39,12 +66,27 @@ function message_deleted(array $message): bool
     return $deleted !== null && $deleted !== '';
 }
 
+function message_expired(array $message): bool
+{
+    $expired = $message['expired_at'] ?? null;
+
+    return $expired !== null && $expired !== '';
+}
+
+function message_removed(array $message): bool
+{
+    return message_deleted($message) || message_expired($message);
+}
+
 function message_can_edit(array $message, int $userId, int $now): bool
 {
     if ($message['user_id'] === null || (int) $message['user_id'] !== $userId) {
         return false;
     }
-    if (message_deleted($message)) {
+    if (message_removed($message)) {
+        return false;
+    }
+    if (!empty($message['sticker'])) {
         return false;
     }
 
@@ -60,7 +102,7 @@ function message_can_delete(array $message, int $userId): bool
 {
     return $message['user_id'] !== null
         && (int) $message['user_id'] === $userId
-        && !message_deleted($message);
+        && !message_removed($message);
 }
 
 function message_search_like(string $query): string
@@ -450,7 +492,9 @@ function chat_state_payload(
 
 function count_chat_messages(int $chatId): int
 {
-    $stmt = db()->prepare('SELECT COUNT(*) FROM messages WHERE chat_id = ? AND deleted_at IS NULL');
+    $stmt = db()->prepare(
+        'SELECT COUNT(*) FROM messages WHERE chat_id = ? AND deleted_at IS NULL AND expired_at IS NULL'
+    );
     $stmt->execute([$chatId]);
 
     return (int) $stmt->fetchColumn();
@@ -460,10 +504,12 @@ function count_chat_messages(int $chatId): int
 
 function message_select_sql(): string
 {
-    return 'SELECT m.id, m.chat_id, m.user_id, m.reply_to_id, m.content, m.created_at,
-                   m.updated_at, m.edited_at, m.deleted_at, u.username AS author,
+    return 'SELECT m.id, m.chat_id, m.user_id, m.reply_to_id, m.sticker, m.content, m.created_at,
+                   m.updated_at, m.edited_at, m.deleted_at, m.expires_at, m.expired_at,
+                   u.username AS author,
                    r.id AS reply_exists, r.user_id AS reply_user_id, r.content AS reply_content,
-                   r.deleted_at AS reply_deleted_at, ru.username AS reply_author
+                   r.sticker AS reply_sticker, r.deleted_at AS reply_deleted_at,
+                   r.expired_at AS reply_expired_at, ru.username AS reply_author
             FROM messages m
             LEFT JOIN users u ON u.id = m.user_id
             LEFT JOIN messages r ON r.id = m.reply_to_id AND r.chat_id = m.chat_id
@@ -502,21 +548,32 @@ function fetch_reactions_for_messages(array $messageIds, int $viewerId): array
     return $grouped;
 }
 
-function map_message_row(array $row, array $reactions): array
+function map_message_row(array $row, array $reactions, bool $saved = false): array
 {
     $isPigeon = $row['user_id'] === null;
-    $deleted = $row['deleted_at'] !== null && $row['deleted_at'] !== '';
+    $expired = $row['expired_at'] !== null && $row['expired_at'] !== '';
+    $deleted = ($row['deleted_at'] !== null && $row['deleted_at'] !== '') || $expired;
+    $sticker = (!$deleted && $row['sticker'] !== null && message_sticker_allowed((string) $row['sticker']))
+        ? (string) $row['sticker']
+        : null;
     $reply = null;
 
     if (!empty($row['reply_exists'])) {
-        $replyDeleted = $row['reply_deleted_at'] !== null && $row['reply_deleted_at'] !== '';
+        $replyExpired = $row['reply_expired_at'] !== null && $row['reply_expired_at'] !== '';
+        $replyDeleted = ($row['reply_deleted_at'] !== null && $row['reply_deleted_at'] !== '') || $replyExpired;
         $replyPigeon = $row['reply_user_id'] === null;
+        $replySticker = (!$replyDeleted && $row['reply_sticker'] !== null
+            && message_sticker_allowed((string) $row['reply_sticker']))
+            ? (string) $row['reply_sticker']
+            : null;
         $reply = [
             'id' => (int) $row['reply_exists'],
             'author' => $replyPigeon ? null : (string) $row['reply_author'],
             'is_pigeon' => $replyPigeon,
             'content' => $replyDeleted ? '' : (string) $row['reply_content'],
+            'sticker' => $replySticker,
             'is_deleted' => $replyDeleted,
+            'is_expired' => $replyExpired,
         ];
     }
 
@@ -525,14 +582,42 @@ function map_message_row(array $row, array $reactions): array
         'author' => $isPigeon ? null : (string) $row['author'],
         'is_pigeon' => $isPigeon,
         'content' => $deleted ? '' : (string) $row['content'],
+        'sticker' => $sticker,
+        'saved' => $saved,
         'created_at' => utc_to_iso((string) $row['created_at']),
         'edited_at' => (!$deleted && $row['edited_at'] !== null && $row['edited_at'] !== '')
             ? utc_to_iso((string) $row['edited_at'])
             : null,
+        'expires_at' => (!$deleted && $row['expires_at'] !== null && $row['expires_at'] !== '')
+            ? utc_to_iso((string) $row['expires_at'])
+            : null,
         'is_deleted' => $deleted,
+        'is_expired' => $expired,
         'reply_to' => $reply,
         'reactions' => $reactions,
     ];
+}
+
+function fetch_bookmarked_ids(array $messageIds, int $userId): array
+{
+    if ($userId <= 0) {
+        return [];
+    }
+    $ids = array_values(array_unique(array_filter(array_map('intval', $messageIds), static fn(int $id): bool => $id > 0)));
+    if ($ids === []) {
+        return [];
+    }
+    $placeholders = implode(',', array_fill(0, count($ids), '?'));
+    $stmt = db()->prepare(
+        "SELECT message_id FROM message_bookmarks WHERE user_id = ? AND message_id IN ($placeholders)"
+    );
+    $stmt->execute(array_merge([$userId], $ids));
+    $saved = [];
+    foreach ($stmt->fetchAll(PDO::FETCH_COLUMN) as $id) {
+        $saved[(int) $id] = true;
+    }
+
+    return $saved;
 }
 
 function map_message_rows(array $rows, int $viewerId): array
@@ -541,10 +626,16 @@ function map_message_rows(array $rows, int $viewerId): array
         return [];
     }
 
-    $reactions = fetch_reactions_for_messages(array_column($rows, 'id'), $viewerId);
+    $ids = array_column($rows, 'id');
+    $reactions = fetch_reactions_for_messages($ids, $viewerId);
+    $saved = fetch_bookmarked_ids($ids, $viewerId);
 
     return array_map(
-        static fn(array $row): array => map_message_row($row, $reactions[(int) $row['id']] ?? []),
+        static fn(array $row): array => map_message_row(
+            $row,
+            $reactions[(int) $row['id']] ?? [],
+            isset($saved[(int) $row['id']])
+        ),
         $rows
     );
 }
@@ -556,7 +647,7 @@ function map_message_rows(array $rows, int $viewerId): array
 function fetch_messages(int $chatId, int $sinceId, ?int $aroundId = null, int $viewerId = 0): array
 {
     $pdo = db();
-    $sql = message_select_sql() . ' WHERE m.chat_id = ?';
+    $sql = message_select_sql() . ' WHERE m.chat_id = ? AND m.expired_at IS NULL';
 
     if ($sinceId > 0) {
         $stmt = $pdo->prepare($sql . ' AND m.id > ? ORDER BY m.id ASC LIMIT 100');
@@ -609,13 +700,20 @@ function find_message_in_chat(int $chatId, int $messageId): ?array
     return $row ?: null;
 }
 
-function send_user_message(int $chatId, int $userId, string $content, string $nowSql, ?int $replyToId = null): int
-{
+function send_user_message(
+    int $chatId,
+    int $userId,
+    string $content,
+    string $nowSql,
+    ?int $replyToId = null,
+    ?string $sticker = null,
+    ?string $expiresAtSql = null
+): int {
     $stmt = db()->prepare(
-        'INSERT INTO messages (chat_id, user_id, reply_to_id, content, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?)'
+        'INSERT INTO messages (chat_id, user_id, reply_to_id, sticker, content, created_at, updated_at, expires_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
     );
-    $stmt->execute([$chatId, $userId, $replyToId, $content, $nowSql, $nowSql]);
+    $stmt->execute([$chatId, $userId, $replyToId, $sticker, $content, $nowSql, $nowSql, $expiresAtSql]);
 
     return (int) db()->lastInsertId();
 }
@@ -626,8 +724,11 @@ function edit_user_message(int $chatId, int $messageId, int $userId, string $con
     if ($message === null) {
         throw new NotFoundException(t('chat.error_message_not_found'));
     }
-    if (message_deleted($message)) {
+    if (message_removed($message)) {
         throw new InvalidArgumentException(t('chat.error_message_deleted'));
+    }
+    if ($message['sticker'] !== null) {
+        throw new InvalidArgumentException(t('chat.error_sticker_edit'));
     }
     if ($message['user_id'] === null || (int) $message['user_id'] !== $userId) {
         throw new InvalidArgumentException(t('chat.error_not_own_message'));
@@ -651,7 +752,7 @@ function delete_user_message(int $chatId, int $messageId, int $userId, string $n
     if ($message === null) {
         throw new NotFoundException(t('chat.error_message_not_found'));
     }
-    if (message_deleted($message)) {
+    if (message_removed($message)) {
         throw new InvalidArgumentException(t('chat.error_message_deleted'));
     }
     if ($message['user_id'] === null || (int) $message['user_id'] !== $userId) {
@@ -659,12 +760,14 @@ function delete_user_message(int $chatId, int $messageId, int $userId, string $n
     }
 
     $stmt = db()->prepare(
-        'UPDATE messages SET content = \'\', edited_at = NULL, deleted_at = ?, updated_at = ?
+        'UPDATE messages SET content = \'\', sticker = NULL, edited_at = NULL, deleted_at = ?, updated_at = ?
           WHERE id = ? AND chat_id = ?'
     );
     $stmt->execute([$nowSql, $nowSql, $messageId, $chatId]);
     $deleteReactions = db()->prepare('DELETE FROM message_reactions WHERE message_id = ?');
     $deleteReactions->execute([$messageId]);
+    $deletePin = db()->prepare('DELETE FROM chat_pins WHERE message_id = ?');
+    $deletePin->execute([$messageId]);
 
     return fetch_message_for_client($chatId, $messageId, $userId)
         ?? throw new RuntimeException(t('chat.error_message_not_found'));
@@ -676,7 +779,7 @@ function set_message_reaction(int $chatId, int $messageId, int $userId, string $
     if ($message === null) {
         throw new NotFoundException(t('chat.error_message_not_found'));
     }
-    if (message_deleted($message)) {
+    if (message_removed($message)) {
         throw new InvalidArgumentException(t('chat.error_message_deleted'));
     }
     if (!message_reaction_allowed($emoji)) {
@@ -718,6 +821,7 @@ function search_chat_messages(int $chatId, string $query): array
            LEFT JOIN users u ON u.id = m.user_id
           WHERE m.chat_id = ?
             AND m.deleted_at IS NULL
+            AND m.expired_at IS NULL
             AND m.content LIKE ? ESCAPE \'!\'
           ORDER BY m.id DESC
           LIMIT ' . MESSAGE_SEARCH_MAX
@@ -789,6 +893,192 @@ function partner_read_receipt(int $chatId, int $otherId): array
     ];
 }
 
+// --- Effimeri, fissati, salvati e nuovi messaggi -------------------------
+
+function chat_disappearing_seconds(int $chatId): int
+{
+    $stmt = db()->prepare('SELECT disappearing_seconds FROM chats WHERE id = ?');
+    $stmt->execute([$chatId]);
+    $seconds = (int) $stmt->fetchColumn();
+
+    return disappearing_option_allowed($seconds) ? $seconds : 0;
+}
+
+function set_chat_disappearing(int $chatId, int $seconds): void
+{
+    if (!disappearing_option_allowed($seconds)) {
+        throw new InvalidArgumentException(t('chat.error_disappearing_invalid'));
+    }
+
+    $stmt = db()->prepare('UPDATE chats SET disappearing_seconds = ? WHERE id = ?');
+    $stmt->execute([$seconds, $chatId]);
+}
+
+/**
+ * Marca come scaduti i messaggi arrivati a expires_at. Il contenuto viene
+ * svuotato; il client li rimuove dalla conversazione quando arrivano in changes.
+ */
+function expire_due_messages(int $chatId, string $nowSql): void
+{
+    $select = db()->prepare(
+        'SELECT id FROM messages
+          WHERE chat_id = ?
+            AND expires_at IS NOT NULL
+            AND expires_at <= ?
+            AND expired_at IS NULL
+            AND deleted_at IS NULL
+          ORDER BY id ASC
+          LIMIT 500'
+    );
+    $select->execute([$chatId, $nowSql]);
+    $ids = array_map('intval', $select->fetchAll(PDO::FETCH_COLUMN));
+    if ($ids === []) {
+        return;
+    }
+
+    $placeholders = implode(',', array_fill(0, count($ids), '?'));
+    $update = db()->prepare(
+        "UPDATE messages
+            SET content = '', sticker = NULL, edited_at = NULL, expired_at = ?, updated_at = ?
+          WHERE id IN ($placeholders)"
+    );
+    $update->execute(array_merge([$nowSql, $nowSql], $ids));
+
+    $deleteReactions = db()->prepare("DELETE FROM message_reactions WHERE message_id IN ($placeholders)");
+    $deleteReactions->execute($ids);
+    $deletePins = db()->prepare("DELETE FROM chat_pins WHERE message_id IN ($placeholders)");
+    $deletePins->execute($ids);
+}
+
+function pinned_message_payload(int $chatId, int $viewerId): ?array
+{
+    $stmt = db()->prepare('SELECT message_id FROM chat_pins WHERE chat_id = ? LIMIT 1');
+    $stmt->execute([$chatId]);
+    $pinnedId = $stmt->fetchColumn();
+    if ($pinnedId === false) {
+        return null;
+    }
+
+    $message = fetch_message_for_client($chatId, (int) $pinnedId, $viewerId);
+    if ($message === null || $message['is_deleted'] || $message['is_expired']) {
+        $delete = db()->prepare('DELETE FROM chat_pins WHERE chat_id = ?');
+        $delete->execute([$chatId]);
+        return null;
+    }
+
+    return $message;
+}
+
+function pin_message(int $chatId, int $messageId, int $userId, string $nowSql): ?array
+{
+    $message = find_message_in_chat($chatId, $messageId);
+    if ($message === null) {
+        throw new NotFoundException(t('chat.error_message_not_found'));
+    }
+    if (message_removed($message)) {
+        throw new InvalidArgumentException(t('chat.error_message_deleted'));
+    }
+
+    $stmt = db()->prepare(
+        'INSERT INTO chat_pins (chat_id, message_id, pinned_by, created_at)
+         VALUES (?, ?, ?, ?)
+         ON DUPLICATE KEY UPDATE
+           message_id = VALUES(message_id),
+           pinned_by = VALUES(pinned_by),
+           created_at = VALUES(created_at)'
+    );
+    $stmt->execute([$chatId, $messageId, $userId, $nowSql]);
+
+    return fetch_message_for_client($chatId, $messageId, $userId);
+}
+
+function unpin_message(int $chatId): void
+{
+    $stmt = db()->prepare('DELETE FROM chat_pins WHERE chat_id = ?');
+    $stmt->execute([$chatId]);
+}
+
+function toggle_message_bookmark(int $chatId, int $messageId, int $userId, string $nowSql): array
+{
+    $message = find_message_in_chat($chatId, $messageId);
+    if ($message === null) {
+        throw new NotFoundException(t('chat.error_message_not_found'));
+    }
+    if (message_removed($message)) {
+        throw new InvalidArgumentException(t('chat.error_message_deleted'));
+    }
+
+    $stmt = db()->prepare('SELECT 1 FROM message_bookmarks WHERE user_id = ? AND message_id = ?');
+    $stmt->execute([$userId, $messageId]);
+    if ($stmt->fetchColumn() !== false) {
+        $delete = db()->prepare('DELETE FROM message_bookmarks WHERE user_id = ? AND message_id = ?');
+        $delete->execute([$userId, $messageId]);
+    } else {
+        $insert = db()->prepare(
+            'INSERT INTO message_bookmarks (user_id, message_id, created_at) VALUES (?, ?, ?)'
+        );
+        $insert->execute([$userId, $messageId, $nowSql]);
+    }
+
+    return fetch_message_for_client($chatId, $messageId, $userId)
+        ?? throw new RuntimeException(t('chat.error_message_not_found'));
+}
+
+function list_saved_messages(int $userId): array
+{
+    $stmt = db()->prepare(
+        'SELECT m.id, m.user_id, m.content, m.sticker, m.created_at,
+                author.username AS author, partner.username AS partner
+           FROM message_bookmarks b
+           JOIN messages m ON m.id = b.message_id
+           JOIN chats c ON c.id = m.chat_id
+           LEFT JOIN users author ON author.id = m.user_id
+           JOIN users partner
+             ON partner.id = CASE WHEN c.user_a_id = ? THEN c.user_b_id ELSE c.user_a_id END
+          WHERE b.user_id = ?
+            AND m.deleted_at IS NULL
+            AND m.expired_at IS NULL
+            AND (c.user_a_id = ? OR c.user_b_id = ?)
+          ORDER BY b.created_at DESC, m.id DESC
+          LIMIT 100'
+    );
+    $stmt->execute([$userId, $userId, $userId, $userId]);
+
+    return array_map(static function (array $row) use ($userId): array {
+        $isPigeon = $row['user_id'] === null;
+        return [
+            'id' => (int) $row['id'],
+            'partner' => (string) $row['partner'],
+            'author' => $isPigeon ? null : (string) $row['author'],
+            'is_pigeon' => $isPigeon,
+            'is_mine' => !$isPigeon && (int) $row['user_id'] === $userId,
+            'content' => (string) $row['content'],
+            'sticker' => $row['sticker'] !== null && message_sticker_allowed((string) $row['sticker'])
+                ? (string) $row['sticker']
+                : null,
+            'created_at' => utc_to_iso((string) $row['created_at']),
+        ];
+    }, $stmt->fetchAll());
+}
+
+function first_unread_message_id(int $chatId, int $userId): int
+{
+    $stmt = db()->prepare(
+        'SELECT MIN(m.id)
+           FROM messages m
+           LEFT JOIN chat_reads r ON r.chat_id = m.chat_id AND r.user_id = ?
+          WHERE m.chat_id = ?
+            AND m.deleted_at IS NULL
+            AND m.expired_at IS NULL
+            AND m.id > COALESCE(r.last_read_message_id, 0)
+            AND (m.user_id IS NULL OR m.user_id <> ?)'
+    );
+    $stmt->execute([$userId, $chatId, $userId]);
+    $first = $stmt->fetchColumn();
+
+    return $first === false || $first === null ? 0 : (int) $first;
+}
+
 /**
  * Conversazioni accettate e non bloccate, per la piccionaia.
  */
@@ -801,6 +1091,7 @@ function list_chats_with_status(int $me): array
                    FROM messages m
                   WHERE m.chat_id = c.id
                     AND m.deleted_at IS NULL
+                    AND m.expired_at IS NULL
                     AND m.id > COALESCE(r.last_read_message_id, 0)
                     AND (m.user_id IS NULL OR m.user_id <> ?)) AS unread,
                 COALESCE(
@@ -836,7 +1127,8 @@ function list_incoming_requests(int $me): array
         'SELECT c.id AS chat_id, u.id, u.username, u.avatar_emoji, u.avatar_color,
                 c.created_at AS requested_at,
                 (SELECT m.content FROM messages m
-                  WHERE m.chat_id = c.id AND m.deleted_at IS NULL ORDER BY m.id ASC LIMIT 1) AS preview
+                  WHERE m.chat_id = c.id AND m.deleted_at IS NULL AND m.expired_at IS NULL
+                  ORDER BY m.id ASC LIMIT 1) AS preview
            FROM chats c
            JOIN users u ON u.id = c.requested_by
           WHERE c.status = \'pending\'
@@ -864,7 +1156,8 @@ function list_outgoing_requests(int $me): array
         'SELECT c.id AS chat_id, u.id, u.username, u.avatar_emoji, u.avatar_color,
                 c.created_at AS requested_at,
                 (SELECT m.content FROM messages m
-                  WHERE m.chat_id = c.id AND m.deleted_at IS NULL ORDER BY m.id ASC LIMIT 1) AS preview
+                  WHERE m.chat_id = c.id AND m.deleted_at IS NULL AND m.expired_at IS NULL
+                  ORDER BY m.id ASC LIMIT 1) AS preview
            FROM chats c
            JOIN users u
              ON u.id = CASE WHEN c.user_a_id = ? THEN c.user_b_id ELSE c.user_a_id END
@@ -928,6 +1221,7 @@ function unread_counts(int $me): array
                    FROM messages m
                   WHERE m.chat_id = c.id
                     AND m.deleted_at IS NULL
+                    AND m.expired_at IS NULL
                     AND m.id > COALESCE(r.last_read_message_id, 0)
                     AND (m.user_id IS NULL OR m.user_id <> ?)) AS unread
            FROM chats c

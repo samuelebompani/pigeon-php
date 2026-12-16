@@ -1,0 +1,218 @@
+<?php
+declare(strict_types=1);
+
+/**
+ * Statistiche aggregate e anonimizzate per la sezione admin.
+ *
+ * Tutte le query restituiscono solo conteggi: nessun username, contenuto dei
+ * messaggi, indirizzo IP o identificativo di singoli utenti.
+ */
+
+function percent_of(int $part, int $total): int
+{
+    if ($total <= 0) {
+        return 0;
+    }
+
+    return max(0, min(100, (int) round(($part / $total) * 100)));
+}
+
+function admin_dashboard_stats(): array
+{
+    $pdo = db();
+    $now = time();
+    $since24 = gmdate('Y-m-d H:i:s', $now - 86400);
+    $since7 = gmdate('Y-m-d H:i:s', $now - 7 * 86400);
+    $since30 = gmdate('Y-m-d H:i:s', $now - 30 * 86400);
+
+    $row = static function (string $sql, array $params = []) use ($pdo): array {
+        $stmt = $pdo->prepare($sql);
+        $stmt->execute($params);
+        return $stmt->fetch() ?: [];
+    };
+
+    $users = $row(
+        'SELECT COUNT(*) AS total,
+                COALESCE(SUM(created_at >= ?), 0) AS new_24h,
+                COALESCE(SUM(created_at >= ?), 0) AS new_7d,
+                COALESCE(SUM(created_at >= ?), 0) AS new_30d,
+                COALESCE(SUM(totp_enabled = 1), 0) AS two_factor,
+                COALESCE(SUM(read_receipts = 0), 0) AS receipts_off
+           FROM users',
+        [$since24, $since7, $since30]
+    );
+
+    $activeUsers = $row(
+        'SELECT COUNT(DISTINCT CASE WHEN created_at >= ? THEN user_id END) AS active_7d,
+                COUNT(DISTINCT CASE WHEN created_at >= ? THEN user_id END) AS active_30d
+           FROM messages
+          WHERE user_id IS NOT NULL',
+        [$since7, $since30]
+    );
+
+    $chats = $row(
+        'SELECT COUNT(*) AS total,
+                COALESCE(SUM(status = \'accepted\'), 0) AS accepted,
+                COALESCE(SUM(status = \'pending\'), 0) AS pending,
+                COALESCE(SUM(status = \'declined\'), 0) AS declined
+           FROM chats'
+    );
+
+    $messages = $row(
+        'SELECT COUNT(*) AS total,
+                COALESCE(SUM(user_id IS NOT NULL), 0) AS human,
+                COALESCE(SUM(user_id IS NULL), 0) AS pigeon,
+                COALESCE(SUM(sticker IS NOT NULL), 0) AS stickers,
+                COALESCE(SUM(created_at >= ?), 0) AS last_24h,
+                COALESCE(SUM(created_at >= ?), 0) AS last_7d,
+                COALESCE(SUM(created_at >= ?), 0) AS last_30d,
+                COALESCE(SUM(deleted_at IS NOT NULL OR expired_at IS NOT NULL), 0) AS removed
+           FROM messages',
+        [$since24, $since7, $since30]
+    );
+
+    $pigeons = $row(
+        'SELECT COUNT(*) AS total,
+                COALESCE(SUM(status = \'active\'), 0) AS active,
+                COALESCE(SUM(status = \'pending\'), 0) AS pending
+           FROM pigeons'
+    );
+
+    $safety = $row(
+        'SELECT
+            (SELECT COUNT(*) FROM blocks) AS blocks,
+            (SELECT COUNT(*) FROM reports) AS reports_total,
+            (SELECT COUNT(*) FROM reports WHERE status = \'open\') AS reports_open,
+            (SELECT COUNT(*) FROM security_events WHERE created_at >= ?) AS security_events_30d,
+            (SELECT COUNT(*) FROM login_attempts WHERE created_at >= ?) AS login_failures_30d',
+        [$since30, $since30]
+    );
+
+    $personalityCounts = [];
+    $stmt = $pdo->query(
+        "SELECT personality, COUNT(*) AS cnt
+           FROM pigeons
+          WHERE status = 'active' AND personality IS NOT NULL
+          GROUP BY personality"
+    );
+    foreach ($stmt->fetchAll() as $item) {
+        $personalityCounts[(string) $item['personality']] = (int) $item['cnt'];
+    }
+    $personalities = [];
+    foreach (pigeon_personalities() as $personality) {
+        $personalities[] = [
+            'key' => $personality,
+            'label' => personality_label($personality),
+            'count' => $personalityCounts[$personality] ?? 0,
+        ];
+    }
+
+    $reportsByReason = [];
+    $reasonStmt = $pdo->query('SELECT reason, COUNT(*) AS cnt FROM reports GROUP BY reason');
+    foreach ($reasonStmt->fetchAll() as $item) {
+        $reportsByReason[(string) $item['reason']] = (int) $item['cnt'];
+    }
+    $reportReasons = [];
+    foreach (report_reasons() as $key => $label) {
+        $reportReasons[] = [
+            'key' => $key,
+            'label' => $label,
+            'count' => $reportsByReason[$key] ?? 0,
+        ];
+    }
+
+    $int = static fn(array $data, string $key): int => (int) ($data[$key] ?? 0);
+
+    return [
+        'users' => [
+            'total' => $int($users, 'total'),
+            'new_24h' => $int($users, 'new_24h'),
+            'new_7d' => $int($users, 'new_7d'),
+            'new_30d' => $int($users, 'new_30d'),
+            'two_factor' => $int($users, 'two_factor'),
+            'receipts_off' => $int($users, 'receipts_off'),
+        ],
+        'active_users' => [
+            '7d' => $int($activeUsers, 'active_7d'),
+            '30d' => $int($activeUsers, 'active_30d'),
+        ],
+        'chats' => [
+            'total' => $int($chats, 'total'),
+            'accepted' => $int($chats, 'accepted'),
+            'pending' => $int($chats, 'pending'),
+            'declined' => $int($chats, 'declined'),
+        ],
+        'messages' => [
+            'total' => $int($messages, 'total'),
+            'human' => $int($messages, 'human'),
+            'pigeon' => $int($messages, 'pigeon'),
+            'stickers' => $int($messages, 'stickers'),
+            'last_24h' => $int($messages, 'last_24h'),
+            'last_7d' => $int($messages, 'last_7d'),
+            'last_30d' => $int($messages, 'last_30d'),
+            'removed' => $int($messages, 'removed'),
+        ],
+        'pigeons' => [
+            'total' => $int($pigeons, 'total'),
+            'active' => $int($pigeons, 'active'),
+            'pending' => $int($pigeons, 'pending'),
+            'adoption_rate' => percent_of($int($pigeons, 'active'), $int($chats, 'accepted')),
+        ],
+        'safety' => [
+            'blocks' => $int($safety, 'blocks'),
+            'reports_total' => $int($safety, 'reports_total'),
+            'reports_open' => $int($safety, 'reports_open'),
+            'security_events_30d' => $int($safety, 'security_events_30d'),
+            'login_failures_30d' => $int($safety, 'login_failures_30d'),
+        ],
+        'personalities' => $personalities,
+        'report_reasons' => $reportReasons,
+    ];
+}
+
+/**
+ * Andamento aggregato dei messaggi negli ultimi $days giorni (UTC).
+ *
+ * @return list<array{date: string, timestamp: int, human: int, pigeon: int, total: int}>
+ */
+function admin_messages_daily(int $days = 14): array
+{
+    $days = max(1, min(90, $days));
+    $today = strtotime(gmdate('Y-m-d') . ' 00:00:00 UTC');
+    $startDay = gmdate('Y-m-d', $today - ($days - 1) * 86400);
+
+    $stmt = db()->prepare(
+        'SELECT DATE(created_at) AS day, COUNT(*) AS total,
+                COALESCE(SUM(user_id IS NOT NULL), 0) AS human,
+                COALESCE(SUM(user_id IS NULL), 0) AS pigeon
+           FROM messages
+          WHERE created_at >= ?
+          GROUP BY DATE(created_at)'
+    );
+    $stmt->execute([$startDay . ' 00:00:00']);
+
+    $byDay = [];
+    foreach ($stmt->fetchAll() as $row) {
+        $byDay[(string) $row['day']] = [
+            'human' => (int) $row['human'],
+            'pigeon' => (int) $row['pigeon'],
+            'total' => (int) $row['total'],
+        ];
+    }
+
+    $out = [];
+    for ($i = $days - 1; $i >= 0; $i--) {
+        $ts = $today - $i * 86400;
+        $day = gmdate('Y-m-d', $ts);
+        $entry = $byDay[$day] ?? ['human' => 0, 'pigeon' => 0, 'total' => 0];
+        $out[] = [
+            'date' => $day,
+            'timestamp' => $ts,
+            'human' => $entry['human'],
+            'pigeon' => $entry['pigeon'],
+            'total' => $entry['total'],
+        ];
+    }
+
+    return $out;
+}

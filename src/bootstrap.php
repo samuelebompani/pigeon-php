@@ -44,6 +44,22 @@ ini_set('display_errors', APP_DEBUG ? '1' : '0');
 ini_set('log_errors', '1');
 error_reporting(E_ALL);
 
+// Se l'app vive in una sottocartella (es. BASE_URL='/pigeon') e qualcuno apre
+// la cartella senza slash finale, canonicalizza a '/pigeon/': così il cookie
+// di sessione (path '/pigeon/') viene inviato anche alla prima richiesta.
+if (BASE_URL !== '' && PHP_SAPI !== 'cli') {
+    $requestMethod = strtoupper((string) ($_SERVER['REQUEST_METHOD'] ?? 'GET'));
+    if ($requestMethod === 'GET' || $requestMethod === 'HEAD') {
+        $basePath = rtrim(BASE_URL, '/');
+        $requestPath = parse_url((string) ($_SERVER['REQUEST_URI'] ?? ''), PHP_URL_PATH);
+        if (is_string($requestPath) && $requestPath === $basePath) {
+            $queryString = (string) ($_SERVER['QUERY_STRING'] ?? '');
+            header('Location: ' . $basePath . '/' . ($queryString !== '' ? '?' . $queryString : ''), true, 302);
+            exit;
+        }
+    }
+}
+
 // --- Eccezioni applicative ------------------------------------------------
 class NotFoundException extends RuntimeException
 {
@@ -352,7 +368,7 @@ function current_user(): ?array
 
     $stmt = db()->prepare(
         'SELECT id, username, avatar_emoji, avatar_color, notify_messages, notify_pigeon,
-                read_receipts, totp_enabled, created_at, session_epoch
+                read_receipts, is_admin, totp_enabled, created_at, session_epoch
          FROM users WHERE id = ?'
     );
     $stmt->execute([(int) $id]);
@@ -401,9 +417,27 @@ function require_login_api(): array
     return $user;
 }
 
+function is_admin_user(?array $user = null): bool
+{
+    $user = $user ?? current_user();
+
+    return $user !== null && (int) ($user['is_admin'] ?? 0) === 1;
+}
+
+function require_admin(): array
+{
+    $user = require_login();
+    if (!is_admin_user($user)) {
+        render_error_page(403, t('errors.admin_required_title'), t('errors.admin_required_message'));
+    }
+
+    return $user;
+}
+
 require_once __DIR__ . '/auth.php';
 require_once __DIR__ . '/chats.php';
 require_once __DIR__ . '/pigeon.php';
 require_once __DIR__ . '/pigeon_art.php';
+require_once __DIR__ . '/admin_stats.php';
 
 check_session_security();

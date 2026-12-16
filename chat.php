@@ -54,6 +54,27 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 set_flash('success', t('chat.flash_blocked', ['username' => $otherUsername]));
                 break;
 
+            case 'set_disappearing':
+                $chat = find_chat_between($meId, $otherId);
+                if ($chat === null) {
+                    throw new NotFoundException(t('chat_request.error_chat_not_found'));
+                }
+                if (is_blocked_between($meId, $otherId)) {
+                    throw new InvalidArgumentException(t('chat_request.error_unavailable'));
+                }
+                if ((string) $chat['status'] !== 'accepted') {
+                    throw new ConflictException(t('chat_request.error_unavailable'));
+                }
+                $seconds = filter_var($_POST['seconds'] ?? null, FILTER_VALIDATE_INT);
+                if ($seconds === false) {
+                    throw new InvalidArgumentException(t('chat.error_disappearing_invalid'));
+                }
+                set_chat_disappearing((int) $chat['id'], (int) $seconds);
+                set_flash('success', t('chat.flash_disappearing', [
+                    'label' => chat_disappearing_label((int) $seconds),
+                ]));
+                break;
+
             case 'unblock':
                 unblock_user($meId, $otherId);
                 set_flash('success', t('chat.flash_unblocked', ['username' => $otherUsername]));
@@ -91,6 +112,9 @@ $isRequester = (bool) $chatState['is_requester'];
 $canSend = (bool) $chatState['can_send'] && !$blocked;
 $flash = take_flash();
 $reportReasons = report_reasons();
+$disappearingSeconds = $chat !== null ? (int) ($chat['disappearing_seconds'] ?? 0) : 0;
+$disappearingOptions = disappearing_options();
+$canSetDisappearing = !$blocked && $status === 'accepted';
 $focusId = filter_var($_GET['m'] ?? null, FILTER_VALIDATE_INT, [
     'options' => ['default' => 0, 'min_range' => 0],
 ]);
@@ -261,6 +285,15 @@ require PIGEON_ROOT . '/src/views/topbar.php';
       <p class="muted pigeon-loading"><?= e(t('chat.loading_pigeon')) ?></p>
     </section>
 
+    <section class="pinned-banner" data-pinned-banner hidden>
+      <button type="button" class="pinned-open" data-pinned-open>
+        <span class="pinned-label"><?= e(t('chat.pinned')) ?></span>
+        <span class="pinned-text" data-pinned-text></span>
+      </button>
+      <button type="button" class="pinned-remove" data-pinned-remove
+              aria-label="<?= e(t('chat.unpin')) ?>" title="<?= e(t('chat.unpin')) ?>">×</button>
+    </section>
+
     <section class="messages" data-messages aria-live="polite" aria-label="<?= e(t('chat.messages_label')) ?>">
       <p class="muted messages-loading"><?= e(t('chat.loading_messages')) ?></p>
     </section>
@@ -268,12 +301,17 @@ require PIGEON_ROOT . '/src/views/topbar.php';
     <p class="chat-note" data-chat-note role="status" hidden></p>
 
     <form class="composer <?= $canSend ? '' : 'is-disabled' ?>" data-composer>
+      <div class="sticker-picker" id="sticker-picker" data-sticker-picker hidden></div>
       <div class="composer-context" data-composer-context hidden>
         <span class="composer-context-label" data-composer-context-label></span>
         <button class="composer-context-cancel" type="button" data-composer-context-cancel
                 aria-label="<?= e(t('js.cancel')) ?>" title="<?= e(t('js.cancel')) ?>">×</button>
       </div>
       <label class="sr-only" for="message-input"><?= e(t('chat.message_label')) ?></label>
+      <button class="icon-btn composer-sticker-toggle" type="button" data-toggle-stickers
+              aria-expanded="false" aria-controls="sticker-picker"
+              aria-label="<?= e(t('chat.stickers')) ?>" title="<?= e(t('chat.stickers')) ?>"
+              <?= $canSend ? '' : 'disabled' ?>>🪶</button>
       <input class="composer-input" id="message-input" name="content" type="text"
              maxlength="1000" placeholder="<?= e($placeholder) ?>"
              autocomplete="off" enterkeyhint="send" required

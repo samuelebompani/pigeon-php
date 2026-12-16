@@ -3,9 +3,11 @@
  * Topbar unica per le schermate applicative.
  *
  * Variabili attese:
- * @var string|null $activeNav 'nests' oppure 'profile'
+ * @var string|null $activeNav 'nests', 'profile' oppure 'admin'
  */
 $activeNav = $activeNav ?? '';
+$viewer = current_user();
+$showAdmin = is_admin_user($viewer);
 ?>
 <header class="topbar">
   <a class="brand" href="<?= e(url('index.php')) ?>">
@@ -23,6 +25,11 @@ $activeNav = $activeNav ?? '';
     <a class="nav-link<?= $activeNav === 'profile' ? ' is-active' : '' ?>" href="<?= e(url('profile.php')) ?>">
       <?= e(t('nav.profile')) ?>
     </a>
+    <?php if ($showAdmin): ?>
+      <a class="nav-link<?= $activeNav === 'admin' ? ' is-active' : '' ?>" href="<?= e(url('admin.php')) ?>">
+        <?= e(t('nav.admin')) ?>
+      </a>
+    <?php endif; ?>
     <form class="inline-form" method="post" action="<?= e(url('logout.php')) ?>">
       <input type="hidden" name="csrf_token" value="<?= e(csrf_token()) ?>">
       <button class="btn btn-ghost btn-small" type="submit"><?= e(t('nav.logout')) ?></button>

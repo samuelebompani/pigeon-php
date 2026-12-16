@@ -82,7 +82,6 @@ jobs:
             SECURITY_REVIEW.md
             preview.html
             schema.sql
-            migrations/**
             tests/**
             assets/pigeon.jpeg
             .ftp-deploy-sync-state.json

@@ -359,6 +359,96 @@ function trusted_device_count(int $userId): int
     return (int) $stmt->fetchColumn();
 }
 
+function trusted_device_label(string $userAgent): string
+{
+    $ua = strtolower(trim($userAgent));
+    if ($ua === '') {
+        return t('profile.device_unknown');
+    }
+
+    if (str_contains($ua, 'edg/')) {
+        $browser = 'Edge';
+    } elseif (str_contains($ua, 'opr/') || str_contains($ua, 'opera')) {
+        $browser = 'Opera';
+    } elseif (str_contains($ua, 'firefox/') || str_contains($ua, 'fxios')) {
+        $browser = 'Firefox';
+    } elseif (str_contains($ua, 'chrome/') || str_contains($ua, 'crios')) {
+        $browser = 'Chrome';
+    } elseif (str_contains($ua, 'safari/')) {
+        $browser = 'Safari';
+    } else {
+        $browser = t('profile.device_browser');
+    }
+
+    if (str_contains($ua, 'android')) {
+        $os = 'Android';
+    } elseif (str_contains($ua, 'iphone') || str_contains($ua, 'ipad') || str_contains($ua, 'ipod')) {
+        $os = 'iOS';
+    } elseif (str_contains($ua, 'windows')) {
+        $os = 'Windows';
+    } elseif (str_contains($ua, 'mac os x') || str_contains($ua, 'macintosh')) {
+        $os = 'macOS';
+    } elseif (str_contains($ua, 'linux')) {
+        $os = 'Linux';
+    } else {
+        $os = '';
+    }
+
+    return $os !== '' ? $browser . ' · ' . $os : $browser;
+}
+
+function list_trusted_devices(int $userId): array
+{
+    $cleanup = db()->prepare('DELETE FROM trusted_devices WHERE user_id = ? AND expires_at <= ?');
+    $cleanup->execute([$userId, now_utc()]);
+
+    $currentToken = trusted_device_token();
+    $currentHash = $currentToken !== null ? hash('sha256', $currentToken) : '';
+
+    $stmt = db()->prepare(
+        'SELECT id, user_agent, ip, created_at, last_used_at, expires_at, token_hash
+           FROM trusted_devices
+          WHERE user_id = ?
+          ORDER BY COALESCE(last_used_at, created_at) DESC, id DESC'
+    );
+    $stmt->execute([$userId]);
+
+    return array_map(static function (array $row) use ($currentHash): array {
+        return [
+            'id' => (int) $row['id'],
+            'label' => trusted_device_label((string) $row['user_agent']),
+            'ip' => (string) $row['ip'],
+            'created_at' => (string) $row['created_at'],
+            'last_used_at' => $row['last_used_at'] !== null ? (string) $row['last_used_at'] : null,
+            'expires_at' => (string) $row['expires_at'],
+            'is_current' => $currentHash !== '' && hash_equals((string) $row['token_hash'], $currentHash),
+        ];
+    }, $stmt->fetchAll());
+}
+
+function trusted_device_revoke(int $userId, int $deviceId): bool
+{
+    $stmt = db()->prepare('SELECT token_hash FROM trusted_devices WHERE id = ? AND user_id = ? LIMIT 1');
+    $stmt->execute([$deviceId, $userId]);
+    $tokenHash = $stmt->fetchColumn();
+    if ($tokenHash === false) {
+        return false;
+    }
+
+    $currentToken = trusted_device_token();
+    $isCurrent = $currentToken !== null
+        && hash_equals((string) $tokenHash, hash('sha256', $currentToken));
+
+    $delete = db()->prepare('DELETE FROM trusted_devices WHERE id = ? AND user_id = ?');
+    $delete->execute([$deviceId, $userId]);
+
+    if ($isCurrent) {
+        trusted_device_clear_cookie();
+    }
+
+    return true;
+}
+
 function trusted_device_forget_all(int $userId): void
 {
     $stmt = db()->prepare('DELETE FROM trusted_devices WHERE user_id = ?');

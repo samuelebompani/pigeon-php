@@ -12,6 +12,7 @@ CREATE TABLE IF NOT EXISTS users (
   notify_messages TINYINT(1) NOT NULL DEFAULT 1,
   notify_pigeon   TINYINT(1) NOT NULL DEFAULT 1,
   read_receipts   TINYINT(1) NOT NULL DEFAULT 1,
+  is_admin        TINYINT(1) NOT NULL DEFAULT 0,
   totp_secret   VARCHAR(64)  NULL,
   totp_enabled  TINYINT(1)   NOT NULL DEFAULT 0,
   totp_last_used BIGINT UNSIGNED NULL,
@@ -30,6 +31,7 @@ CREATE TABLE IF NOT EXISTS chats (
   status       ENUM('pending','accepted','declined') NOT NULL DEFAULT 'pending',
   requested_by INT UNSIGNED NOT NULL,
   accepted_at  DATETIME NULL,
+  disappearing_seconds INT UNSIGNED NOT NULL DEFAULT 0,
   created_at   DATETIME NOT NULL,
   UNIQUE KEY uniq_pair (user_a_id, user_b_id),
   KEY idx_chats_requested (requested_by, created_at),
@@ -58,13 +60,17 @@ CREATE TABLE IF NOT EXISTS messages (
   chat_id      INT UNSIGNED NOT NULL,
   user_id      INT UNSIGNED NULL,          -- NULL = messaggio del piccione
   reply_to_id  BIGINT UNSIGNED NULL,
+  sticker      VARCHAR(24) NULL,
   content      VARCHAR(1000) NOT NULL,
   created_at   DATETIME NOT NULL,
   updated_at   DATETIME NOT NULL,
   edited_at    DATETIME NULL,
   deleted_at   DATETIME NULL,
+  expires_at   DATETIME NULL,
+  expired_at   DATETIME NULL,
   KEY idx_chat_id (chat_id, id),
   KEY idx_messages_chat_updated (chat_id, updated_at),
+  KEY idx_messages_expiry (chat_id, expires_at),
   KEY idx_messages_user_time (user_id, created_at),
   CONSTRAINT fk_messages_chat FOREIGN KEY (chat_id) REFERENCES chats(id) ON DELETE CASCADE,
   CONSTRAINT fk_messages_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE SET NULL,
@@ -91,6 +97,29 @@ CREATE TABLE IF NOT EXISTS chat_typing (
   PRIMARY KEY (chat_id, user_id),
   CONSTRAINT fk_typing_chat FOREIGN KEY (chat_id) REFERENCES chats(id) ON DELETE CASCADE,
   CONSTRAINT fk_typing_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- Messaggio fissato in cima alla chat (al massimo uno per chat).
+CREATE TABLE IF NOT EXISTS chat_pins (
+  chat_id    INT UNSIGNED NOT NULL PRIMARY KEY,
+  message_id BIGINT UNSIGNED NOT NULL,
+  pinned_by  INT UNSIGNED NOT NULL,
+  created_at DATETIME NOT NULL,
+  KEY idx_pins_message (message_id),
+  CONSTRAINT fk_pins_chat FOREIGN KEY (chat_id) REFERENCES chats(id) ON DELETE CASCADE,
+  CONSTRAINT fk_pins_message FOREIGN KEY (message_id) REFERENCES messages(id) ON DELETE CASCADE,
+  CONSTRAINT fk_pins_user FOREIGN KEY (pinned_by) REFERENCES users(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- Messaggi salvati personalmente da un utente.
+CREATE TABLE IF NOT EXISTS message_bookmarks (
+  user_id    INT UNSIGNED NOT NULL,
+  message_id BIGINT UNSIGNED NOT NULL,
+  created_at DATETIME NOT NULL,
+  PRIMARY KEY (user_id, message_id),
+  KEY idx_bookmarks_message (message_id),
+  CONSTRAINT fk_bookmarks_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+  CONSTRAINT fk_bookmarks_message FOREIGN KEY (message_id) REFERENCES messages(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- Segnalazioni per moderazione (spam, molestie, truffe, altro).

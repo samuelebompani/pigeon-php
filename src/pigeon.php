@@ -296,11 +296,18 @@ function pigeon_payload(?array $pigeon, int $me, int $now): ?array
 
 function insert_pigeon_message(int $chatId, string $content, string $nowSql): int
 {
+    $secondsStmt = db()->prepare('SELECT disappearing_seconds FROM chats WHERE id = ?');
+    $secondsStmt->execute([$chatId]);
+    $seconds = (int) $secondsStmt->fetchColumn();
+    $expiresAt = $seconds > 0
+        ? gmdate('Y-m-d H:i:s', utc_ts($nowSql) + $seconds)
+        : null;
+
     $stmt = db()->prepare(
-        'INSERT INTO messages (chat_id, user_id, content, created_at, updated_at)
-         VALUES (?, NULL, ?, ?, ?)'
+        'INSERT INTO messages (chat_id, user_id, content, created_at, updated_at, expires_at)
+         VALUES (?, NULL, ?, ?, ?, ?)'
     );
-    $stmt->execute([$chatId, $content, $nowSql, $nowSql]);
+    $stmt->execute([$chatId, $content, $nowSql, $nowSql, $expiresAt]);
 
     return (int) db()->lastInsertId();
 }
@@ -559,6 +566,9 @@ function maybe_run_maintenance(int $chatId): void
 
     $stmt = $pdo->prepare('DELETE FROM messages WHERE user_id IS NULL AND created_at < ?');
     $stmt->execute([gmdate('Y-m-d H:i:s', time() - PIGEON_MSG_RETENTION_DAYS * 86400)]);
+
+    $expiredPurge = $pdo->prepare('DELETE FROM messages WHERE expired_at IS NOT NULL AND expired_at < ?');
+    $expiredPurge->execute([gmdate('Y-m-d H:i:s', time() - PIGEON_MSG_RETENTION_DAYS * 86400)]);
 
     $count = $pdo->prepare('SELECT COUNT(*) FROM messages WHERE chat_id = ?');
     $count->execute([$chatId]);

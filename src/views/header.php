@@ -7,7 +7,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#edf2f6">
+  <meta name="theme-color" content="#eef0f2">
   <meta name="description" content="<?= e(t('meta.description')) ?>">
   <title><?= e(($pageTitle ?? 'Pigeon') . ' · Pigeon') ?></title>
   <link rel="stylesheet" href="<?= e(url('assets/style.css')) ?>">

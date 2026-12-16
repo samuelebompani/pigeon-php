@@ -74,6 +74,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 set_flash('success', t('profile.flash_devices_forgotten'));
                 break;
 
+            case 'totp_forget_device':
+                $deviceId = filter_var($_POST['device_id'] ?? null, FILTER_VALIDATE_INT, [
+                    'options' => ['default' => 0, 'min_range' => 1],
+                ]);
+                if ($deviceId === false || !trusted_device_revoke($meId, (int) $deviceId)) {
+                    throw new InvalidArgumentException(t('profile.error_device_not_found'));
+                }
+                set_flash('success', t('profile.flash_device_revoked'));
+                break;
+
             case 'unblock':
                 $blockedId = filter_var($_POST['user_id'] ?? null, FILTER_VALIDATE_INT, [
                     'options' => ['default' => 0, 'min_range' => 1],
@@ -106,11 +116,13 @@ $totpEnabled = (int) ($me['totp_enabled'] ?? 0) === 1;
 $totpSetup = totp_setup_current((int) $me['id']);
 $newRecoveryCodes = take_totp_new_codes();
 $recoveryLeft = $totpEnabled ? recovery_codes_remaining((int) $me['id']) : 0;
-$trustedDevices = $totpEnabled ? trusted_device_count((int) $me['id']) : 0;
+$trustedDeviceList = $totpEnabled ? list_trusted_devices((int) $me['id']) : [];
+$trustedDevices = count($trustedDeviceList);
 $totpUri = $totpSetup !== null
     ? totp_uri((string) $totpSetup['secret'], (string) $me['username'])
     : '';
 $blockedUsers = list_blocked_users((int) $me['id']);
+$savedMessages = list_saved_messages((int) $me['id']);
 $pageTitle = t('title.profile');
 $withAppJs = true;
 $withLottieJs = true;
@@ -256,6 +268,38 @@ require PIGEON_ROOT . '/src/views/header.php';
             <?= e(t('profile.trusted_devices_none')) ?>
           <?php endif; ?>
         </p>
+        <?php if ($trustedDeviceList !== []): ?>
+          <ul class="trusted-device-list">
+            <?php foreach ($trustedDeviceList as $device): ?>
+              <li class="trusted-device-row">
+                <div class="trusted-device-copy">
+                  <span class="trusted-device-name">
+                    <?= e((string) $device['label']) ?>
+                    <?php if ($device['is_current']): ?>
+                      <span class="trusted-device-badge"><?= e(t('profile.device_this')) ?></span>
+                    <?php endif; ?>
+                  </span>
+                  <span class="muted small-note">
+                    <?php if ($device['last_used_at'] !== null): ?>
+                      <?= e(t('profile.device_last_used', [
+                          'date' => date(t('date.format'), utc_ts((string) $device['last_used_at'])),
+                      ])) ?> ·
+                    <?php endif; ?>
+                    <?= e(t('profile.device_expires', [
+                        'date' => date(t('date.format'), utc_ts((string) $device['expires_at'])),
+                    ])) ?>
+                  </span>
+                </div>
+                <form method="post" action="<?= e(url('profile.php')) ?>" class="inline-block-form">
+                  <input type="hidden" name="csrf_token" value="<?= e(csrf_token()) ?>">
+                  <input type="hidden" name="action" value="totp_forget_device">
+                  <input type="hidden" name="device_id" value="<?= e((string) $device['id']) ?>">
+                  <button class="btn btn-ghost btn-small" type="submit"><?= e(t('profile.device_revoke')) ?></button>
+                </form>
+              </li>
+            <?php endforeach; ?>
+          </ul>
+        <?php endif; ?>
         <?php if ($trustedDevices > 0): ?>
           <form method="post" action="<?= e(url('profile.php')) ?>" class="inline-block-form">
             <input type="hidden" name="csrf_token" value="<?= e(csrf_token()) ?>">
@@ -323,6 +367,41 @@ require PIGEON_ROOT . '/src/views/header.php';
       </ul>
     </section>
   <?php endif; ?>
+
+  <section class="card">
+    <h2><?= e(t('profile.saved_messages')) ?></h2>
+    <p class="muted card-intro"><?= e(t('profile.saved_intro')) ?></p>
+    <?php if ($savedMessages === []): ?>
+      <p class="muted"><?= e(t('profile.saved_empty')) ?></p>
+    <?php else: ?>
+      <ul class="saved-list">
+        <?php foreach ($savedMessages as $saved): ?>
+          <?php
+          $savedAuthor = $saved['is_pigeon']
+              ? t('js.pigeon_default')
+              : ($saved['is_mine'] ? t('js.you') : (string) $saved['author']);
+          $savedText = $saved['sticker'] !== null
+              ? t('js.sticker_label', ['name' => message_sticker_label((string) $saved['sticker'])])
+              : (string) $saved['content'];
+          $savedTs = (int) strtotime((string) $saved['created_at']);
+          ?>
+          <li class="saved-row">
+            <div class="saved-copy">
+              <span class="saved-meta">
+                <strong><?= e($savedAuthor) ?></strong>
+                <span class="muted"><?= e(date(t('date.format'), $savedTs)) ?></span>
+              </span>
+              <p class="saved-text"><?= e($savedText) ?></p>
+            </div>
+            <a class="btn btn-ghost btn-small"
+               href="<?= e(url('chat.php?with=' . rawurlencode((string) $saved['partner']) . '&m=' . (int) $saved['id'])) ?>">
+              <?= e(t('profile.saved_open')) ?>
+            </a>
+          </li>
+        <?php endforeach; ?>
+      </ul>
+    <?php endif; ?>
+  </section>
 
   <section class="card">
     <h2><?= e(t('profile.notifications')) ?></h2>

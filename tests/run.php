@@ -11,6 +11,7 @@ require_once __DIR__ . '/../src/auth.php';
 require_once __DIR__ . '/../src/totp.php';
 require_once __DIR__ . '/../src/i18n.php';
 require_once __DIR__ . '/../src/chats.php';
+require_once __DIR__ . '/../src/admin_stats.php';
 
 $checks = 0;
 $failures = 0;
@@ -256,6 +257,22 @@ check('cancellazione solo dei propri messaggi', message_can_delete($recentMessag
     && !message_can_delete($recentMessage, 8)
     && !message_can_delete(array_merge($recentMessage, ['deleted_at' => '2026-01-01 00:00:00']), 7));
 check('escape LIKE per la ricerca', message_search_like('50%_x!') === '%50!%!_x!!%');
+
+// --- Fase 2 chat: sticker, effimeri ---------------------------------------
+
+check('sticker consentito', message_sticker_allowed('fly') && !message_sticker_allowed('../x'));
+check('durata effimeri consentita', disappearing_option_allowed(0)
+    && disappearing_option_allowed(3600)
+    && !disappearing_option_allowed(42));
+check('sticker non modificabile', !message_can_edit(array_merge($recentMessage, ['sticker' => 'coo']), 7, $now));
+check('messaggio scaduto non modificabile né cancellabile',
+    !message_can_edit(array_merge($recentMessage, ['expired_at' => gmdate('Y-m-d H:i:s', $now)]), 7, $now)
+    && !message_can_delete(array_merge($recentMessage, ['expired_at' => gmdate('Y-m-d H:i:s', $now)]), 7)
+    && message_removed(['expired_at' => gmdate('Y-m-d H:i:s', $now)]));
+
+check('percentuale arrotondata e limitata', percent_of(1, 3) === 33
+    && percent_of(5, 0) === 0
+    && percent_of(9, 4) === 100);
 
 // --- Multilingua ----------------------------------------------------------
 

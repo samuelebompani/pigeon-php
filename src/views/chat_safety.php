@@ -7,6 +7,9 @@
  * @var bool  $blocked
  * @var bool  $iBlocked
  * @var array $reportReasons
+ * @var bool|null $canSetDisappearing
+ * @var int|null  $disappearingSeconds
+ * @var array|null $disappearingOptions
  */
 $otherUsername = (string) $other['username'];
 $chatUrl = url('chat.php?with=' . rawurlencode($otherUsername));
@@ -14,6 +17,28 @@ $chatUrl = url('chat.php?with=' . rawurlencode($otherUsername));
 <details class="chat-safety">
   <summary><?= e(t('safety.summary')) ?></summary>
   <div class="chat-safety-body">
+    <?php if (!empty($canSetDisappearing)): ?>
+      <div class="chat-disappearing">
+        <form method="post" action="<?= e($chatUrl) ?>" class="form disappearing-form">
+          <input type="hidden" name="csrf_token" value="<?= e(csrf_token()) ?>">
+          <input type="hidden" name="action" value="set_disappearing">
+          <label class="field">
+            <span><?= e(t('chat.disappearing_title')) ?></span>
+            <select name="seconds">
+              <?php foreach (($disappearingOptions ?? disappearing_options()) as $secondsOption): ?>
+                <option value="<?= e((string) (int) $secondsOption) ?>"
+                  <?= (int) $secondsOption === (int) ($disappearingSeconds ?? 0) ? 'selected' : '' ?>>
+                  <?= e(t('disappearing.' . (int) $secondsOption)) ?>
+                </option>
+              <?php endforeach; ?>
+            </select>
+            <small class="field-hint"><?= e(t('chat.disappearing_help')) ?></small>
+          </label>
+          <button class="btn btn-ghost btn-small" type="submit"><?= e(t('chat.disappearing_save')) ?></button>
+        </form>
+      </div>
+    <?php endif; ?>
+
     <?php if (!$blocked): ?>
       <form method="post" action="<?= e($chatUrl) ?>" class="safety-block-form">
         <input type="hidden" name="csrf_token" value="<?= e(csrf_token()) ?>">

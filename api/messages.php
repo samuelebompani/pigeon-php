@@ -57,6 +57,8 @@ if ($method === 'GET') {
             'receipts' => $emptyReceipts,
             'typing' => false,
             'sync_at' => $syncAt,
+            'first_unread_id' => 0,
+            'pinned' => null,
         ]);
     }
 
@@ -77,6 +79,8 @@ if ($method === 'GET') {
             'receipts' => $emptyReceipts,
             'typing' => false,
             'sync_at' => $syncAt,
+            'first_unread_id' => 0,
+            'pinned' => null,
         ]);
     }
 
@@ -92,6 +96,7 @@ if ($method === 'GET') {
 
     $accepted = (string) $chat['status'] === 'accepted';
     $now = time();
+    expire_due_messages($chatId, gmdate('Y-m-d H:i:s', $now));
     $pigeon = null;
 
     if ($accepted) {
@@ -100,6 +105,7 @@ if ($method === 'GET') {
         $pigeon = pigeon_payload(get_pigeon($chatId), $meId, $now);
     }
 
+    $firstUnreadId = $sinceId === 0 ? first_unread_message_id($chatId, $meId) : 0;
     $focusAround = $sinceId === 0 && $aroundId > 0 ? $aroundId : null;
     $messages = fetch_messages($chatId, (int) $sinceId, $focusAround, $meId);
 
@@ -132,6 +138,8 @@ if ($method === 'GET') {
         'receipts' => $receipts,
         'typing' => $typing,
         'sync_at' => gmdate('Y-m-d H:i:s'),
+        'first_unread_id' => $firstUnreadId,
+        'pinned' => pinned_message_payload($chatId, $meId),
     ]);
 }
 
@@ -151,12 +159,20 @@ if ($method === 'POST') {
 
     if ($action === 'send') {
         $content = trim(param_string($body, 'content'));
+        $sticker = trim(param_string($body, 'sticker'));
 
-        if ($content === '') {
-            json_error(400, t('errors.message_empty'));
-        }
-        if (char_length($content) > 1000) {
-            json_error(400, t('errors.message_too_long'));
+        if ($sticker !== '') {
+            if (!message_sticker_allowed($sticker)) {
+                json_error(400, t('chat.error_sticker_invalid'));
+            }
+            $content = '';
+        } else {
+            if ($content === '') {
+                json_error(400, t('errors.message_empty'));
+            }
+            if (char_length($content) > 1000) {
+                json_error(400, t('errors.message_too_long'));
+            }
         }
 
         $rateMessage = message_rate_limit_message($meId);
@@ -210,7 +226,19 @@ if ($method === 'POST') {
         }
 
         $now = now_utc();
-        $messageId = send_user_message($chatId, $meId, $content, $now, $replyToId);
+        $seconds = (int) ($chat['disappearing_seconds'] ?? 0);
+        $expiresAt = disappearing_option_allowed($seconds) && $seconds > 0
+            ? gmdate('Y-m-d H:i:s', utc_ts($now) + $seconds)
+            : null;
+        $messageId = send_user_message(
+            $chatId,
+            $meId,
+            $content,
+            $now,
+            $replyToId,
+            $sticker !== '' ? $sticker : null,
+            $expiresAt
+        );
         set_typing_state($chatId, $meId, false, $now);
 
         json_response([
@@ -249,14 +277,18 @@ if ($method === 'POST') {
     }
     $chatId = (int) $chat['id'];
 
-    if (!in_array($action, ['edit', 'delete', 'react'], true)) {
+    if (!in_array($action, ['edit', 'delete', 'react', 'pin', 'unpin', 'bookmark'], true)) {
         json_error(400, t('errors.action_unknown'));
     }
 
-    $rawMessageId = $body['message_id'] ?? null;
-    $messageId = filter_var($rawMessageId, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
-    if ($messageId === false) {
-        json_error(400, t('chat.error_message_not_found'));
+    $messageId = 0;
+    if ($action !== 'unpin') {
+        $rawMessageId = $body['message_id'] ?? null;
+        $parsedMessageId = filter_var($rawMessageId, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+        if ($parsedMessageId === false) {
+            json_error(400, t('chat.error_message_not_found'));
+        }
+        $messageId = (int) $parsedMessageId;
     }
 
     try {
@@ -281,6 +313,21 @@ if ($method === 'POST') {
             $emoji = param_string($body, 'emoji');
             set_message_reaction($chatId, (int) $messageId, $meId, $emoji, now_utc());
             $message = fetch_message_for_client($chatId, (int) $messageId, $meId);
+            json_response(['ok' => true, 'message' => $message]);
+        }
+
+        if ($action === 'pin') {
+            $pinned = pin_message($chatId, (int) $messageId, $meId, now_utc());
+            json_response(['ok' => true, 'message' => $pinned, 'pinned' => $pinned]);
+        }
+
+        if ($action === 'unpin') {
+            unpin_message($chatId);
+            json_response(['ok' => true, 'pinned' => null]);
+        }
+
+        if ($action === 'bookmark') {
+            $message = toggle_message_bookmark($chatId, (int) $messageId, $meId, now_utc());
             json_response(['ok' => true, 'message' => $message]);
         }
     } catch (NotFoundException $e) {

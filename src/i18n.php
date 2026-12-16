@@ -178,7 +178,7 @@ function js_i18n_payload(): array
     $catalog = locale_catalog($locale);
     $strings = [];
     foreach ($catalog as $key => $value) {
-        if (str_starts_with($key, 'js.') || str_starts_with($key, 'pigeon.personality_')) {
+        if (str_starts_with($key, 'js.') || str_starts_with($key, 'pigeon.personality_') || str_starts_with($key, 'sticker.')) {
             $strings[$key] = $value;
         }
     }

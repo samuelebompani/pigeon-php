@@ -15,6 +15,9 @@ Chat privata 1:1 con un piccione virtuale condiviso. Riscrittura in **PHP 8.1+ e
   eliminazione per tutti, conferme di lettura (disattivabili dal profilo), "sta scrivendo…",
   formattazione base (`**grassetto**`, `*corsivo*`, `` `codice` ``, `~barrato~`), link
   cliccabili, ricerca nella chat con salto al messaggio e bozze locali.
+- **Fase 2 chat**: sticker animati di Pip, messaggi effimeri con durata per chat,
+  messaggio fissato in cima, messaggi salvati personali, divisore "Nuovi messaggi" e
+  elenco dei dispositivi fidati con revoca singola dal profilo.
 - Notifiche del browser per nuovi messaggi e versi del piccione (solo con una scheda aperta).
 - Adozione condivisa di un piccione: richiesta, accettazione, rifiuto, annullamento.
 - Piccione illustrato in SVG animato: nome e personalità casuali, fame che cresce col tempo,
@@ -24,6 +27,9 @@ Chat privata 1:1 con un piccione virtuale condiviso. Riscrittura in **PHP 8.1+ e
   sicurezza/2FA, utenti bloccati ed eliminazione dell'account.
 - **Multilingua**: italiano (predefinito) e inglese, con selettore in ogni pagina; testi
   dell'interfaccia, messaggi API e stringhe JavaScript tradotti.
+- **Sezione admin** (`admin.php`, solo utenti con `users.is_admin = 1`): statistiche
+  anonimizzate e aggregate su utenti, conversazioni, messaggi, piccioni, trend ultimi
+  14 giorni, personalità e sicurezza/moderazione. Nessun username, contenuto o IP.
 - Hardening: CSP, header di sicurezza, timeout e rotazione di sessione, rate limit su login,
   registrazione e codici 2FA, CSRF, prepared statement.
 - Font locali (Inter, Space Grotesk, Space Mono): nessuna richiesta a CDN esterni.
@@ -60,6 +66,7 @@ con `?lang=en` / `?lang=it` nell'URL.
 
 ```
 index.php            home (richiede login)
+admin.php            sezione admin: statistiche aggregate e anonimizzate (solo is_admin)
 login.php            form + gestione login
 register.php         form + gestione registrazione
 logout.php           solo POST, con CSRF
@@ -85,14 +92,14 @@ src/security.php     header, timeout di sessione, rate limit, flusso 2FA
 src/totp.php         TOTP RFC 6238 e codici di recupero (funzioni pure)
 src/auth.php         login, registrazione, validazione, rate limit, profilo
 src/chats.php        richieste, blocchi, segnalazioni, messaggi, reazioni, ricerca, typing
+src/admin_stats.php  query aggregate per le statistiche anonimizzate dell'admin
 src/pigeon.php       logica e versi del piccione
 src/pigeon_art.php   markup del piccione, Lottie, piccionaia e uovo
-src/views/           header, footer e menu sicurezza della chat
+src/views/           header, footer, topbar e menu sicurezza/privacy della chat
 config.sample.php    modello di configurazione
 docker-compose.yml   MySQL 8 locale (solo database)
 .env.example         variabili per docker compose
-schema.sql           schema del database
-migrations/          aggiornamenti per installazioni già esistenti
+schema.sql           schema completo del database (unico file, nessuna migrazione separata)
 tests/run.php        test delle funzioni pure
 ```
 
@@ -113,24 +120,27 @@ tests/run.php        test delle funzioni pure
 Requisiti PHP: `pdo_mysql`, `mbstring` consigliato. `display_errors` è disattivato quando
 `APP_DEBUG` è `false`; gli errori finiscono nel log del server.
 
-### Aggiornare un'installazione esistente
+### Schema del database
 
-Se avevi già importato la versione precedente di `schema.sql`, applica una volta
-`migrations/001_profile_notifications.sql`, poi `migrations/002_security_2fa.sql`,
-`migrations/003_trusted_devices.sql`, `migrations/004_session_epoch.sql`,
-`migrations/005_chat_requests.sql` e infine `migrations/006_chat_phase1.sql`
-(phpMyAdmin o `mysql -u utente -p nome_db < migrations/006_chat_phase1.sql`).
-La prima aggiunge avatar, preferenze notifiche e la tabella `chat_reads`; la seconda
-aggiunge i campi TOTP, `recovery_codes` e `security_events`; la terza la tabella
-`trusted_devices` per l'opzione "ricordami"; la quarta aggiunge `session_epoch`, che
-invalida le altre sessioni attive quando password o 2FA cambiano; la quinta introduce
-lo stato delle chat (`pending`/`accepted`/`declined`), `requested_by`, le tabelle
-`blocks` e `reports` e l'indice per i rate limit sui messaggi. La sesta aggiunge
-`read_receipts` agli utenti, `reply_to_id`/`updated_at`/`edited_at`/`deleted_at` ai
-messaggi e le tabelle `message_reactions` e `chat_typing`. Le chat già esistenti
-vengono migrate come `accepted`. Dopo la migrazione 004 le sessioni esistenti vengono
-chiuse una volta: è necessario rifare il login.
-Per una nuova installazione basta `schema.sql` aggiornato.
+Lo schema è consolidato in un unico file `schema.sql`: non ci sono migrazioni separate.
+Per una nuova installazione importalo con phpMyAdmin o `mysql -u utente -p nome_db <
+schema.sql`. Per ripartire da zero in sviluppo, ricrea le tabelle e reimporta lo stesso
+file.
+
+### Sezione admin
+
+Gli utenti con `users.is_admin = 1` vedono il link **Admin** nella barra di navigazione e
+possono aprire `admin.php`. Per promuovere un amministratore:
+
+```sql
+UPDATE users SET is_admin = 1 WHERE username = 'samuele';
+```
+
+La pagina mostra solo **statistiche anonimizzate e aggregate** (nessun username, contenuto
+dei messaggi, IP o identificativo utente): utenti registrati/attivi, 2FA, conversazioni per
+stato, messaggi umani/piccione/sticker, andamento degli ultimi 14 giorni, nidi e
+personalità dei piccioni, blocchi, segnalazioni ed eventi di sicurezza. Gli utenti non
+amministratori ricevono un errore 403.
 
 ### Anti-spam e richieste di conversazione
 
@@ -140,6 +150,10 @@ Per una nuova installazione basta `schema.sql` aggiornato.
   presentazione e il destinatario deve accettare o rifiutare prima di poter rispondere.
 - Le conferme di lettura si possono disattivare dal profilo (sezione Privacy): l'altra
   persona continuerà a non vedere quando hai letto i suoi messaggi.
+- Dalla sezione **Sicurezza e privacy** della chat si sceglie la durata dei messaggi
+  effimeri (5 minuti, 1 ora, 24 ore, 7 giorni): si applica ai nuovi messaggi, che vengono
+  svuotati e rimossi dalla conversazione alla scadenza (pulizia opportunistica lato server
+  durante il polling, senza cron).
 - Limiti: 5 nuove richieste al giorno per account (2 nei primi 24 ore), 20 messaggi
   ogni 10 secondi, 120 l'ora (60 per i nuovi account) e 300 al giorno.
 - In ogni chat si può **bloccare** un utente (scompare dalla piccionaia e non può più
@@ -212,7 +226,7 @@ avere:
 define('BASE_URL', '/pigeon');
 ```
 
-Il workflow non carica `config.php` (né `.env`, `migrations/`, `tests/`, `schema.sql`,
+Il workflow non carica `config.php` (né `.env`, `tests/`, `schema.sql`,
 `docker-compose.yml` e gli altri file di sviluppo): la configurazione resta sul server e
 non viene mai sovrascritta. Se l'FTP è già chrootato sulla radice del sito, imposta
 `FTP_SERVER_DIR` a `pigeon/`.
@@ -331,7 +345,9 @@ Tutte le risposte sono JSON. Le POST richiedono l'header `X-CSRF-Token`.
 - `search=<testo>` restituisce `{"results": [...]}` con i messaggi della chat che
   contengono il testo (esclusi quelli eliminati).
 - Restituisce anche `chat`, `pigeon`, `receipts` (conferme di lettura dell'altro),
-  `typing` e `sync_at`.
+  `typing`, `sync_at`, `first_unread_id` (per il divisore "Nuovi messaggi") e `pinned`
+  (messaggio fissato o `null`). I messaggi scaduti vengono segnalati in `changes` con
+  `is_expired: true`.
 
 `GET api/notifications.php`
 
@@ -347,6 +363,12 @@ Tutte le risposte sono JSON. Le POST richiedono l'header `X-CSRF-Token`.
   messaggio (resta il segnaposto "Messaggio eliminato").
 - `{"with": "...", "action": "react", "message_id": <id>, "emoji": "..."}`: aggiunge,
   cambia o toglie la propria reazione (una per utente per messaggio).
+- `{"with": "...", "action": "send", "sticker": "idle|fly|peck|coo|turn|walk"}`: invia uno
+  sticker animato di Pip (stessi limiti dell'invio messaggi; non modificabile).
+- `{"with": "...", "action": "pin", "message_id": <id>}` / `"action": "unpin"`: fissa o
+  toglie il messaggio fissato della chat (uno per chat, visibile a entrambi).
+- `{"with": "...", "action": "bookmark", "message_id": <id>}`: aggiunge o toglie il
+  messaggio dai propri salvati (visibili nel profilo).
 
 `POST api/typing.php` con `{"with": "...", "typing": true|false}`
 
