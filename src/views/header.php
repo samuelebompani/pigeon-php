@@ -8,8 +8,15 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
   <meta name="theme-color" content="#eef0f2">
+  <meta name="application-name" content="Pigeon">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="Pigeon">
   <meta name="description" content="<?= e(t('meta.description')) ?>">
   <title><?= e(($pageTitle ?? 'Pigeon') . ' · Pigeon') ?></title>
+  <link rel="manifest" href="<?= e(url('manifest.php')) ?>">
+  <meta name="pigeon-sw" content="<?= e(url('sw.js')) ?>">
   <link rel="stylesheet" href="<?= e(url('assets/style.css')) ?>">
   <link rel="icon" type="image/svg+xml" href="<?= e(url('assets/favicon.svg')) ?>">
   <link rel="icon" type="image/png" sizes="32x32" href="<?= e(url('assets/favicon-32.png')) ?>">

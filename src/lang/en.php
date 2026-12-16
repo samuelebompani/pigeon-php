@@ -583,4 +583,9 @@ return [
     'js.expiring_message' => 'Disappearing message',
     'js.expired_message' => 'Message disappeared',
     'js.sticker_label' => 'Sticker: :name',
+    'js.install_aria' => 'Install Pigeon',
+    'js.install_prompt' => 'Install Pigeon on your device to open the chat faster.',
+    'js.install_ios' => 'To install Pigeon on iPhone: tap Share, then "Add to Home Screen".',
+    'js.install_button' => 'Install',
+    'js.install_dismiss' => 'Not now',
 ];

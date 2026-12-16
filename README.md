@@ -33,6 +33,8 @@ Chat privata 1:1 con un piccione virtuale condiviso. Riscrittura in **PHP 8.1+ e
 - Hardening: CSP, header di sicurezza, timeout e rotazione di sessione, rate limit su login,
   registrazione e codici 2FA, CSRF, prepared statement.
 - Font locali (Inter, Space Grotesk, Space Mono): nessuna richiesta a CDN esterni.
+- **PWA installabile**: manifest, icone, service worker, pagina offline e prompt di
+  installazione (Android/desktop con prompt nativo, iOS con istruzioni "Aggiungi a Home").
 
 ## Design
 
@@ -73,6 +75,9 @@ logout.php           solo POST, con CSRF
 chat.php             chat (?with=username)
 nido.php             pagina dedicata al piccione (?with=username)
 profile.php          profilo: username, password, avatar, notifiche, eliminazione
+manifest.php         Web App Manifest della PWA (percorsi basati su BASE_URL)
+sw.js                service worker: cache delle risorse statiche e fallback offline
+offline.html         pagina mostrata quando si naviga senza rete
 api/messages.php     GET poll/ricerca / POST invio, modifica, elimina, reazioni
 api/typing.php       POST stato "sta scrivendo..."
 api/pigeon.php       POST request|accept|decline|cancel|feed
@@ -85,6 +90,7 @@ assets/lottie/       animazioni Lottie di Pip (idle, fly, flies-around, peck, co
 assets/pip.svg       fotogramma statico di Pip, estratto dall'animazione, come fallback senza JavaScript
 assets/favicon.svg   favicon di Pip (ritaglio del fotogramma statico)
 assets/favicon-32.png e assets/apple-touch-icon.png  fallback e icona iOS
+assets/icon-192.png, assets/icon-512.png, assets/icon-maskable-512.png  icone PWA
 src/bootstrap.php    sessione, config, PDO, helper, error handler
 src/i18n.php         multilingua: lingua corrente, t(), selettore, payload JS
 src/lang/            cataloghi it.php e en.php
@@ -326,10 +332,33 @@ Tutte le azioni sono POST con token CSRF e validazione lato server.
 - Le notifiche si attivano dal pulsante 🔔 (home/chat) o dalla sezione Notifiche del profilo.
   Servono un browser compatibile e il permesso esplicito: senza permesso il polling si ferma
   quando la scheda è nascosta.
-- Non c'è Web Push: con l'app chiusa non arrivano notifiche. È una scelta compatibile con
-  hosting condiviso e senza service worker.
+- Non c'è Web Push: con l'app installata chiusa non arrivano notifiche. È una scelta
+  compatibile con hosting condiviso e senza servizi push esterni.
 - Le preferenze *Avvisami dei nuovi messaggi* e *Avvisami quando il piccione tuba* si
   gestiscono dal profilo e valgono per il polling in background.
+
+## PWA (app installabile)
+
+Pigeon è una PWA: dal browser si può "Installare" o "Aggiungere a Home" e si apre a
+schermo intero come un'app.
+
+- `manifest.php` genera il Web App Manifest con percorsi basati su `BASE_URL`
+  (nome, colori, icone 192/512 e maskable, scorciatoie Nidi/Profilo).
+- `sw.js` è il service worker: mette in cache **solo risorse statiche** (CSS, JS, font,
+  icone, JSON Lottie) e mostra `offline.html` se la navigazione fallisce senza rete.
+  Pagine PHP e API non vengono mai messe in cache, quindi i dati privati non restano
+  sul dispositivo.
+- Le icone sono `assets/icon-192.png`, `assets/icon-512.png`,
+  `assets/icon-maskable-512.png` e `assets/apple-touch-icon.png`; la pagina offline è
+  `offline.html` nella radice del progetto.
+- `assets/app.js` registra il service worker e mostra un banner di installazione:
+  su Android/desktop usa l'evento `beforeinstallprompt`, su iOS mostra le istruzioni
+  del menu Condividi. Il banner è richiudibile per 30 giorni.
+- La PWA richiede **HTTPS** (o `localhost`) in produzione. Senza HTTPS il service
+  worker non viene registrato, ma l'app continua a funzionare normalmente.
+- Strategia di aggiornamento: JS e CSS sono network-first, quindi dopo un deploy si
+  scarica subito la nuova versione; se si cambia l'elenco di file precache in `sw.js`,
+  incrementare `VERSION`.
 
 ## API
 

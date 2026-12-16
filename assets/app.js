@@ -46,6 +46,7 @@
 
   initBrowserNotifications();
   initTotpQr();
+  initPwa();
   initPigeonFlight();
   initStaticPigeonLotties();
 
@@ -645,6 +646,147 @@
     } catch (error) {
       // La chiave testuale resta visibile come alternativa.
       root.dataset.qrState = 'error';
+    }
+  }
+
+  // --- PWA: service worker e installazione --------------------------------
+
+  const INSTALL_DISMISS_KEY = 'pigeon.install.dismissed';
+  const INSTALL_DISMISS_MS = 30 * 24 * 60 * 60 * 1000;
+
+  function pwaIsStandalone() {
+    return window.matchMedia('(display-mode: standalone)').matches
+      || window.matchMedia('(display-mode: fullscreen)').matches
+      || window.navigator.standalone === true;
+  }
+
+  function pwaInstallDismissed() {
+    try {
+      const raw = window.localStorage.getItem(INSTALL_DISMISS_KEY);
+      if (!raw) {
+        return false;
+      }
+      const at = Number(raw);
+      return !Number.isFinite(at) || Date.now() - at < INSTALL_DISMISS_MS;
+    } catch (error) {
+      return false;
+    }
+  }
+
+  function pwaDismissInstall() {
+    try {
+      window.localStorage.setItem(INSTALL_DISMISS_KEY, String(Date.now()));
+    } catch (error) {
+      // storage non disponibile (navigazione privata): il banner resta solo in memoria
+    }
+  }
+
+  function initPwa() {
+    const swMeta = document.querySelector('meta[name="pigeon-sw"]');
+    const swUrl = swMeta && swMeta.content ? swMeta.content : '';
+    if ('serviceWorker' in navigator && swUrl !== '') {
+      navigator.serviceWorker.register(swUrl).catch(() => {
+        // Senza HTTPS o in ambienti particolari la PWA resta comunque utilizzabile.
+      });
+    }
+
+    if (pwaIsStandalone()) {
+      return;
+    }
+
+    let deferredPrompt = null;
+    let banner = null;
+
+    const removeBanner = () => {
+      if (banner) {
+        banner.remove();
+        banner = null;
+      }
+    };
+
+    const buildBanner = (mode) => {
+      if (banner) {
+        return banner;
+      }
+      const box = el('div', 'install-prompt');
+      box.setAttribute('role', 'region');
+      box.setAttribute('aria-label', t('js.install_aria'));
+
+      const icon = el('span', 'install-prompt-icon');
+      icon.setAttribute('aria-hidden', 'true');
+      icon.textContent = '📲';
+
+      const text = el('p', 'install-prompt-text');
+      text.textContent = mode === 'ios' ? t('js.install_ios') : t('js.install_prompt');
+
+      const actions = el('div', 'install-prompt-actions');
+
+      if (mode === 'prompt') {
+        const accept = el('button', 'btn btn-primary btn-small');
+        accept.type = 'button';
+        accept.textContent = t('js.install_button');
+        accept.addEventListener('click', async () => {
+          if (!deferredPrompt) {
+            return;
+          }
+          accept.disabled = true;
+          try {
+            deferredPrompt.prompt();
+            await deferredPrompt.userChoice;
+          } catch (error) {
+            // prompt non più disponibile: si nasconde e basta
+          }
+          deferredPrompt = null;
+          removeBanner();
+        });
+        actions.appendChild(accept);
+      }
+
+      const close = el('button', 'btn btn-ghost btn-small install-prompt-close');
+      close.type = 'button';
+      close.title = t('js.install_dismiss');
+      close.setAttribute('aria-label', t('js.install_dismiss'));
+      close.textContent = '✕';
+      close.addEventListener('click', () => {
+        pwaDismissInstall();
+        removeBanner();
+      });
+      actions.appendChild(close);
+
+      box.append(icon, text, actions);
+
+      const topbar = document.querySelector('.topbar');
+      if (topbar && topbar.parentNode) {
+        topbar.insertAdjacentElement('afterend', box);
+      } else {
+        document.body.insertBefore(box, document.body.firstChild);
+      }
+
+      banner = box;
+      return box;
+    };
+
+    window.addEventListener('beforeinstallprompt', (event) => {
+      event.preventDefault();
+      deferredPrompt = event;
+      if (!pwaInstallDismissed()) {
+        buildBanner('prompt');
+      }
+    });
+
+    window.addEventListener('appinstalled', () => {
+      deferredPrompt = null;
+      removeBanner();
+      try {
+        window.localStorage.removeItem(INSTALL_DISMISS_KEY);
+      } catch (error) {
+        // niente da fare
+      }
+    });
+
+    // iOS non emette beforeinstallprompt: si mostrano le istruzioni del menu Condividi.
+    if (/iphone|ipad|ipod/i.test(navigator.userAgent) && !pwaInstallDismissed()) {
+      window.setTimeout(() => buildBanner('ios'), 1200);
     }
   }
 
