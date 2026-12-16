@@ -3,3 +3,6 @@ config.php
 .DS_Store
 *.log
 .ftp-deploy-sync-state.json
+
+# Report/note di lavoro generate per le task
+SECURITY_REVIEW.md
