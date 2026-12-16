@@ -92,6 +92,18 @@ function admin_dashboard_stats(): array
            FROM pigeons'
     );
 
+    // Solo i nomi dei piccioni: nessun dato sugli utenti che li hanno adottati.
+    $pigeonNames = [];
+    $nameStmt = $pdo->query(
+        "SELECT DISTINCT name
+           FROM pigeons
+          WHERE status = 'active' AND name IS NOT NULL AND name <> ''
+          ORDER BY name ASC"
+    );
+    foreach ($nameStmt->fetchAll() as $item) {
+        $pigeonNames[] = (string) $item['name'];
+    }
+
     $safety = $row(
         'SELECT
             (SELECT COUNT(*) FROM blocks) AS blocks,
@@ -220,6 +232,7 @@ function admin_dashboard_stats(): array
             'active' => $activePigeons,
             'pending' => $int($pigeons, 'pending'),
             'adoption_rate' => percent_of($activePigeons, $acceptedChats),
+            'names' => $pigeonNames,
             'hunger' => admin_pigeon_hunger_distribution(),
         ],
         'interactions' => [

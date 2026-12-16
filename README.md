@@ -140,7 +140,7 @@ La dashboard è divisa in sezioni con navigazione rapida (panoramica, utenti, co
 messaggi, nidi e piccioni, sicurezza) e mostra solo **statistiche anonimizzate e aggregate**
 (nessun username, contenuto dei messaggi, IP o identificativo utente): utenti
 registrati/attivi, 2FA, conversazioni per stato, messaggi umani/piccione/sticker, andamenti
-degli ultimi 14 giorni per messaggi e registrazioni, fame e personalità dei piccioni,
+degli ultimi 14 giorni per messaggi e registrazioni, fame, personalità e nomi dei piccioni,
 blocchi, segnalazioni per motivo ed eventi di sicurezza per tipo. Gli utenti non
 amministratori ricevono un errore 403.
 

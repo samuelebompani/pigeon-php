@@ -482,6 +482,19 @@ require PIGEON_ROOT . '/src/views/header.php';
           ) ?>
         </div>
       </div>
+
+      <div class="admin-panel admin-names-panel">
+        <h3><?= e(t('admin.pigeon_names_title')) ?></h3>
+        <?php if ($stats['pigeons']['names'] !== []): ?>
+          <ul class="admin-chips">
+            <?php foreach ($stats['pigeons']['names'] as $pigeonName): ?>
+              <li class="admin-chip"><?= e($pigeonName) ?></li>
+            <?php endforeach; ?>
+          </ul>
+        <?php else: ?>
+          <p class="muted admin-empty"><?= e(t('admin.pigeon_names_empty')) ?></p>
+        <?php endif; ?>
+      </div>
     </div>
   </section>
 

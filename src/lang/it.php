@@ -446,6 +446,8 @@ return [
     'admin.pigeon_pending' => 'Richieste di adozione in sospeso',
     'admin.pigeon_personalities' => 'Personalità dei piccioni attivi',
     'admin.pigeon_coos_avg' => 'Versi per piccione attivo',
+    'admin.pigeon_names_title' => 'Nomi dei piccioni attivi',
+    'admin.pigeon_names_empty' => 'Nessun piccione attivo.',
     'admin.pigeon_personalities_empty' => 'Nessun piccione attivo.',
     'admin.safety_2fa' => 'Utenti con 2FA attiva',
     'admin.safety_receipts_off' => 'Utenti con conferme di lettura disattivate',

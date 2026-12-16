@@ -446,6 +446,8 @@ return [
     'admin.pigeon_pending' => 'Pending adoption requests',
     'admin.pigeon_personalities' => 'Personalities of active pigeons',
     'admin.pigeon_coos_avg' => 'Coos per active pigeon',
+    'admin.pigeon_names_title' => 'Active pigeon names',
+    'admin.pigeon_names_empty' => 'No active pigeons.',
     'admin.pigeon_personalities_empty' => 'No active pigeons.',
     'admin.safety_2fa' => 'Users with 2FA enabled',
     'admin.safety_receipts_off' => 'Users with read receipts turned off',
