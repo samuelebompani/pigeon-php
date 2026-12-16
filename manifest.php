@@ -13,12 +13,12 @@ header('Content-Type: application/manifest+json; charset=utf-8');
 header('Cache-Control: public, max-age=300');
 
 $manifest = [
-    'id' => url('index.php'),
+    'id' => url(''),
     'name' => 'Pigeon',
     'short_name' => 'Pigeon',
     'description' => t('meta.description'),
     'lang' => current_locale(),
-    'start_url' => url('index.php'),
+    'start_url' => url(''),
     'scope' => url(''),
     'display' => 'standalone',
     'background_color' => '#eef0f2',

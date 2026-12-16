@@ -352,8 +352,10 @@ schermo intero come un'app.
   `assets/icon-maskable-512.png` e `assets/apple-touch-icon.png`; la pagina offline è
   `offline.html` nella radice del progetto.
 - `assets/app.js` registra il service worker e mostra un banner di installazione:
-  su Android/desktop usa l'evento `beforeinstallprompt`, su iOS mostra le istruzioni
-  del menu Condividi. Il banner è richiudibile per 30 giorni.
+  compare sempre finché non viene chiuso; se il browser emette `beforeinstallprompt`
+  (Android/desktop) mostra il pulsante **Installa** con il prompt nativo, altrimenti
+  mostra le istruzioni per il menu del browser (oppure quelle di iOS Safari con
+  Condividi → Aggiungi a Home). Il banner è richiudibile per 30 giorni.
 - La PWA richiede **HTTPS** (o `localhost`) in produzione. Senza HTTPS il service
   worker non viene registrato, ma l'app continua a funzionare normalmente.
 - Strategia di aggiornamento: JS e CSS sono network-first, quindi dopo un deploy si

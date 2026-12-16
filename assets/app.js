@@ -696,17 +696,23 @@
 
     let deferredPrompt = null;
     let banner = null;
+    let bannerMode = null;
+    const isIos = /iphone|ipad|ipod/i.test(navigator.userAgent);
 
     const removeBanner = () => {
       if (banner) {
         banner.remove();
         banner = null;
+        bannerMode = null;
       }
     };
 
     const buildBanner = (mode) => {
       if (banner) {
-        return banner;
+        if (bannerMode === mode) {
+          return banner;
+        }
+        removeBanner();
       }
       const box = el('div', 'install-prompt');
       box.setAttribute('role', 'region');
@@ -717,7 +723,13 @@
       icon.textContent = '📲';
 
       const text = el('p', 'install-prompt-text');
-      text.textContent = mode === 'ios' ? t('js.install_ios') : t('js.install_prompt');
+      if (mode === 'prompt') {
+        text.textContent = t('js.install_prompt');
+      } else if (mode === 'ios') {
+        text.textContent = t('js.install_ios');
+      } else {
+        text.textContent = t('js.install_manual');
+      }
 
       const actions = el('div', 'install-prompt-actions');
 
@@ -763,6 +775,7 @@
       }
 
       banner = box;
+      bannerMode = mode;
       return box;
     };
 
@@ -784,9 +797,15 @@
       }
     });
 
-    // iOS non emette beforeinstallprompt: si mostrano le istruzioni del menu Condividi.
-    if (/iphone|ipad|ipod/i.test(navigator.userAgent) && !pwaInstallDismissed()) {
-      window.setTimeout(() => buildBanner('ios'), 1200);
+    // Il banner compare sempre (finché non viene chiuso): se il browser non
+    // emette beforeinstallprompt mostra le istruzioni per il menu, così
+    // l'installazione resta raggiungibile anche senza prompt nativo.
+    if (!pwaInstallDismissed()) {
+      window.setTimeout(() => {
+        if (!banner && !pwaInstallDismissed()) {
+          buildBanner(deferredPrompt ? 'prompt' : (isIos ? 'ios' : 'manual'));
+        }
+      }, isIos ? 1200 : 900);
     }
   }
 
