@@ -67,6 +67,11 @@ require PIGEON_ROOT . '/src/views/header.php';
           <p class="muted"><?= e(t('home.intro')) ?></p>
         </div>
         <div class="home-head-actions">
+          <button class="btn btn-ghost btn-small" type="button" data-invite
+                  data-invite-url="<?= e(url('register.php')) ?>"
+                  data-invite-text="<?= e(t('home.invite_text', ['username' => (string) $me['username']])) ?>">
+            <?= e(t('home.invite')) ?>
+          </button>
           <button class="btn btn-ghost btn-small" type="button" data-enable-notifications hidden>
             <?= e(t('home.notifications')) ?>
           </button>

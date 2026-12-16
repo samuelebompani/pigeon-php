@@ -50,6 +50,7 @@
   const pwaNav = initPwaNavigation();
   initPwa();
   initPigeonFlight();
+  initInvite();
   initStaticPigeonLotties();
 
   const chat = document.querySelector('[data-chat]');
@@ -1736,6 +1737,79 @@
     } else {
       stopped = true;
     }
+  }
+
+  // --- Invito -------------------------------------------------------------
+  // Condivide il link del sito con il testo d'invito: usa il foglio di
+  // condivisione nativo dove c'è, altrimenti copia negli appunti.
+
+  function initInvite() {
+    const buttons = Array.from(document.querySelectorAll('[data-invite]'));
+    if (buttons.length === 0) {
+      return;
+    }
+
+    async function copyText(text) {
+      if (navigator.clipboard && window.isSecureContext) {
+        try {
+          await navigator.clipboard.writeText(text);
+          return true;
+        } catch (error) {
+          // fallback sotto
+        }
+      }
+      const area = el('textarea');
+      area.value = text;
+      area.setAttribute('readonly', '');
+      area.style.position = 'fixed';
+      area.style.opacity = '0';
+      document.body.appendChild(area);
+      area.select();
+      let copied = false;
+      try {
+        copied = document.execCommand('copy');
+      } catch (error) {
+        copied = false;
+      }
+      area.remove();
+      return copied;
+    }
+
+    buttons.forEach((button) => {
+      const label = button.textContent;
+      let resetTimer = 0;
+
+      button.addEventListener('click', async () => {
+        const url = button.dataset.inviteUrl || document.baseURI;
+        const text = button.dataset.inviteText || '';
+
+        if (navigator.share) {
+          try {
+            await navigator.share({ title: document.title, text, url });
+            return;
+          } catch (error) {
+            if (error && error.name === 'AbortError') {
+              return;
+            }
+          }
+        }
+
+        const copied = await copyText(text ? text + ' ' + url : url);
+        if (!copied) {
+          // Ultima spiaggia: mostra il testo da copiare a mano.
+          try {
+            window.prompt(t('js.invite_manual'), text ? text + ' ' + url : url);
+          } catch (error) {
+            // il browser può bloccare i prompt
+          }
+        }
+        button.textContent = copied ? t('js.invite_copied') : t('js.invite_failed');
+        window.clearTimeout(resetTimer);
+        resetTimer = window.setTimeout(() => {
+          button.textContent = label;
+        }, 2200);
+      });
+    });
   }
 
   // --- Chat ---------------------------------------------------------------
