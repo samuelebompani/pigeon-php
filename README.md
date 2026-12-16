@@ -358,6 +358,12 @@ schermo intero come un'app.
   Condividi → Aggiungi a Home). Il banner è richiudibile per 30 giorni.
 - La PWA richiede **HTTPS** (o `localhost`) in produzione. Senza HTTPS il service
   worker non viene registrato, ma l'app continua a funzionare normalmente.
+- Nell'app installata il tasto/gesto **Indietro** si comporta come in un'app di
+  messaggistica: chiude prima gli overlay della chat (reazioni, menu messaggio, sticker,
+  ricerca, risposta/modifica), poi dai dettagli (chat, nido, profilo, admin) torna alla
+  lista chat/home; da home e dalle schermate di accesso esce dall'app. Link e form interni
+  sostituiscono la voce corrente invece di accumulare cronologia; nel browser normale la
+  cronologia resta invariata.
 - Strategia di aggiornamento: JS e CSS sono network-first, quindi dopo un deploy si
   scarica subito la nuova versione; se si cambia l'elenco di file precache in `sw.js`,
   incrementare `VERSION`.

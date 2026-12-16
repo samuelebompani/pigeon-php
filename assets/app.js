@@ -46,6 +46,7 @@
 
   initBrowserNotifications();
   initTotpQr();
+  const pwaNav = initPwaNavigation();
   initPwa();
   initPigeonFlight();
   initStaticPigeonLotties();
@@ -660,6 +661,517 @@
       || window.navigator.standalone === true;
   }
 
+  /**
+   * Navigazione "piatta" per la PWA installata.
+   *
+   * Home (e login/registrazione) sono radici: dai dettagli (chat, nido,
+   * profilo, admin) Indietro torna alla radice, dalla radice chiude l'app.
+   * I link ai dettagli vengono sostituiti (niente catene nella cronologia),
+   * gli overlay della chat aggiungono una voce temporanea per chiudersi col
+   * tasto Indietro e i form POST usano fetch + redirect JSON per non lasciare
+   * voci extra nella cronologia.
+   */
+  function initPwaNavigation() {
+    const inactive = {
+      setOverlay() {},
+      onBack() {},
+      navigate(href) {
+        window.location.href = href;
+      },
+    };
+    if (!pwaIsStandalone() || typeof URL !== 'function' || !window.history) {
+      return inactive;
+    }
+
+    const homeMeta = document.querySelector('meta[name="pigeon-home"]');
+    if (!homeMeta || !homeMeta.content) {
+      return inactive;
+    }
+
+    let homeUrl;
+    try {
+      homeUrl = new URL(homeMeta.content, location.href);
+    } catch (error) {
+      return inactive;
+    }
+    if (homeUrl.origin !== location.origin) {
+      return inactive;
+    }
+
+    const HOME_PATH = homeUrl.pathname;
+    const ROOT_DIR = HOME_PATH.endsWith('/index.php')
+      ? HOME_PATH.slice(0, -'index.php'.length)
+      : HOME_PATH.replace(/[^/]*$/, '');
+    const LOGIN_PATH = ROOT_DIR + 'login.php';
+    const REGISTER_PATH = ROOT_DIR + 'register.php';
+    const PENDING_KEY = 'pigeon.nav.pending';
+    const AUTH_PENDING_KEY = 'pigeon.nav.auth';
+    const PENDING_TTL_MS = 10000;
+
+    function isHomeUrl(url) {
+      return url.origin === location.origin
+        && (url.pathname === HOME_PATH || url.pathname === ROOT_DIR);
+    }
+
+    function isAuthUrl(url) {
+      return url.origin === location.origin
+        && (url.pathname === LOGIN_PATH || url.pathname === REGISTER_PATH);
+    }
+
+    function isRootUrl(url) {
+      return isHomeUrl(url) || isAuthUrl(url);
+    }
+
+    function readPending() {
+      try {
+        const raw = window.sessionStorage.getItem(PENDING_KEY);
+        if (!raw) {
+          return null;
+        }
+        window.sessionStorage.removeItem(PENDING_KEY);
+        const parsed = JSON.parse(raw);
+        if (!parsed || typeof parsed !== 'object') {
+          return null;
+        }
+        if (!Number.isFinite(parsed.at) || Date.now() - parsed.at > PENDING_TTL_MS) {
+          return null;
+        }
+        return typeof parsed.rootBelow === 'boolean' ? parsed : null;
+      } catch (error) {
+        return null;
+      }
+    }
+
+    function writePending(rootBelow) {
+      try {
+        window.sessionStorage.setItem(PENDING_KEY, JSON.stringify({
+          rootBelow: rootBelow === true,
+          at: Date.now(),
+        }));
+      } catch (error) {
+        // Senza sessionStorage la navigazione resta comunque funzionante.
+      }
+    }
+
+    function writePendingAuth(href) {
+      try {
+        window.sessionStorage.setItem(AUTH_PENDING_KEY, JSON.stringify({
+          href,
+          at: Date.now(),
+        }));
+      } catch (error) {
+        // Senza sessionStorage si perde solo il messaggio di destinazione.
+      }
+    }
+
+    function readPendingAuth() {
+      try {
+        const raw = window.sessionStorage.getItem(AUTH_PENDING_KEY);
+        if (!raw) {
+          return null;
+        }
+        window.sessionStorage.removeItem(AUTH_PENDING_KEY);
+        const parsed = JSON.parse(raw);
+        if (!parsed || typeof parsed.href !== 'string'
+          || !Number.isFinite(parsed.at) || Date.now() - parsed.at > PENDING_TTL_MS) {
+          return null;
+        }
+        return parsed.href;
+      } catch (error) {
+        return null;
+      }
+    }
+
+    function currentNavState() {
+      const raw = window.history.state;
+      return raw && raw.pigeon && typeof raw.pigeon === 'object' ? raw.pigeon : null;
+    }
+
+    const initialUrl = new URL(location.href);
+    const initialRoot = isRootUrl(initialUrl);
+    const pending = readPending();
+    const existing = currentNavState();
+    const initialWasOverlay = Boolean(existing && existing.screen === 'overlay');
+    let rootBelow = false;
+    let guarded = false;
+
+    if (!initialRoot) {
+      if (pending && typeof pending.rootBelow === 'boolean') {
+        rootBelow = pending.rootBelow;
+      } else if (existing && typeof existing.rootBelow === 'boolean') {
+        rootBelow = existing.rootBelow === true;
+        guarded = existing.guarded === true;
+      }
+    }
+
+    const currentScreen = {
+      root: initialRoot,
+      home: isHomeUrl(initialUrl),
+      auth: isAuthUrl(initialUrl),
+      rootBelow,
+    };
+    let directLaunchGuardActive = false;
+    let ignorePopstate = 0;
+
+    if (initialRoot) {
+      window.history.replaceState({ pigeon: { screen: 'root' } }, '', location.href);
+      if (isAuthUrl(initialUrl)) {
+        const pendingAuthHref = readPendingAuth();
+        if (pendingAuthHref) {
+          let pendingAuthUrl;
+          try {
+            pendingAuthUrl = new URL(pendingAuthHref, location.href);
+          } catch (error) {
+            pendingAuthUrl = null;
+          }
+          if (pendingAuthUrl && isAuthUrl(pendingAuthUrl)) {
+            window.location.replace(pendingAuthUrl.href);
+          }
+        }
+      }
+    } else {
+      window.history.replaceState(
+        { pigeon: { screen: 'detail', rootBelow, guarded } },
+        '',
+        location.href
+      );
+      // Avvio diretto su un dettaglio (es. scorciatoia Profilo): una voce
+      // "guardia" sullo stesso URL fa scattare popstate a Indietro, così
+      // invece di uscire dall'app si torna alla home.
+      if (!rootBelow && !guarded) {
+        window.history.pushState(
+          { pigeon: { screen: 'detail', rootBelow: false, guarded: true } },
+          '',
+          location.href
+        );
+        directLaunchGuardActive = true;
+      } else if (!rootBelow && guarded) {
+        directLaunchGuardActive = true;
+      }
+      if (initialWasOverlay) {
+        // Dopo un reload con un overlay aperto la voce temporanea non serve
+        // più: torna alla voce del dettaglio sottostante senza trattarla
+        // come un Indietro dell'utente.
+        ignorePopstate += 1;
+        window.history.back();
+      }
+    }
+
+    let overlayPushed = false;
+    let pendingNav = null;
+    const backHandlers = [];
+
+    function setOverlay(open) {
+      if (open) {
+        if (!overlayPushed) {
+          overlayPushed = true;
+          window.history.pushState({
+            pigeon: {
+              screen: 'overlay',
+              rootBelow: currentScreen.rootBelow === true,
+              guarded: directLaunchGuardActive,
+            },
+          }, '', location.href);
+        }
+        return;
+      }
+      if (overlayPushed) {
+        overlayPushed = false;
+        ignorePopstate += 1;
+        window.history.back();
+      }
+    }
+
+    function onBack(handler) {
+      if (typeof handler === 'function') {
+        backHandlers.push(handler);
+      }
+    }
+
+    function runBackHandlers() {
+      for (let i = backHandlers.length - 1; i >= 0; i -= 1) {
+        try {
+          if (backHandlers[i]() === true) {
+            return true;
+          }
+        } catch (error) {
+          // Un handler rotto non deve bloccare il tasto Indietro.
+        }
+      }
+      return false;
+    }
+
+    function navigate(targetHref) {
+      let targetUrl;
+      try {
+        targetUrl = new URL(targetHref, location.href);
+      } catch (error) {
+        location.href = targetHref;
+        return;
+      }
+      if (targetUrl.origin !== location.origin || !/^https?:$/.test(targetUrl.protocol)) {
+        location.href = targetUrl.href;
+        return;
+      }
+      if (overlayPushed) {
+        pendingNav = targetUrl.href;
+        window.history.back();
+        return;
+      }
+      if (!currentScreen.root && !currentScreen.rootBelow && directLaunchGuardActive) {
+        // Avvio diretto su un dettaglio: prima si consuma la voce guardia,
+        // poi si sostituisce la voce base così la cronologia resta pulita.
+        pendingNav = targetUrl.href;
+        directLaunchGuardActive = false;
+        window.history.back();
+        return;
+      }
+
+      const targetHome = isHomeUrl(targetUrl);
+      const targetAuth = isAuthUrl(targetUrl);
+      const targetRoot = targetHome || targetAuth;
+
+      if (!currentScreen.root && targetRoot) {
+        if (targetAuth) {
+          // Logout: dopo il POST la sessione è già chiusa. Tornare alla voce
+          // radice fa scattare il redirect al login e lascia una sola voce.
+          if (currentScreen.rootBelow) {
+            if (targetUrl.search === '') {
+              window.history.back();
+              return;
+            }
+            // Con query (es. ?deleted=1) la destinazione va ripresa quando la
+            // voce radice arriva al login, così Indietro esce dall'app.
+            writePendingAuth(targetUrl.href);
+            window.history.back();
+            return;
+          }
+          writePending(false);
+          location.replace(targetUrl.href);
+          return;
+        }
+        if (currentScreen.rootBelow) {
+          window.history.back();
+          return;
+        }
+        writePending(false);
+        location.replace(targetUrl.href);
+        return;
+      }
+
+      if (targetRoot) {
+        writePending(false);
+        location.replace(targetUrl.href);
+        return;
+      }
+
+      if (!currentScreen.root) {
+        writePending(currentScreen.rootBelow === true);
+        location.replace(targetUrl.href);
+        return;
+      }
+
+      writePending(true);
+      location.assign(targetUrl.href);
+    }
+
+    function applyInlineFormAlert(html) {
+      const doc = new DOMParser().parseFromString(html, 'text/html');
+      const sourceAlert = doc.querySelector('.form-error, .form-notice');
+      if (!sourceAlert) {
+        return false;
+      }
+      const imported = document.importNode(sourceAlert, true);
+      const currentAlert = document.querySelector('.form-error, .form-notice');
+      if (currentAlert) {
+        currentAlert.replaceWith(imported);
+        return true;
+      }
+      const form = document.querySelector('main form.form, .auth-card form.form');
+      if (form && form.parentNode) {
+        form.parentNode.insertBefore(imported, form);
+        return true;
+      }
+      return false;
+    }
+
+    function replaceDocumentFromHtml(html) {
+      const doc = new DOMParser().parseFromString(html, 'text/html');
+      if (!doc || !doc.documentElement) {
+        window.location.reload();
+        return;
+      }
+      const imported = document.importNode(doc.documentElement, true);
+      document.documentElement.replaceWith(imported);
+      window.scrollTo(0, 0);
+    }
+
+    async function submitForm(form, actionUrl) {
+      const method = (form.getAttribute('method') || 'post').toUpperCase();
+      const submitButtons = form.querySelectorAll(
+        'button[type="submit"], button:not([type]), input[type="submit"]'
+      );
+      const reEnable = () => {
+        submitButtons.forEach((button) => {
+          button.disabled = false;
+        });
+      };
+      submitButtons.forEach((button) => {
+        button.disabled = true;
+      });
+
+      try {
+        const response = await fetch(actionUrl.href, {
+          method,
+          body: new FormData(form),
+          credentials: 'same-origin',
+          headers: { 'X-Pigeon-Navigation': 'replace' },
+        });
+        const contentType = response.headers.get('content-type') || '';
+        if (contentType.includes('application/json')) {
+          const data = await response.json();
+          if (data && typeof data.redirect === 'string' && data.redirect !== '') {
+            navigate(data.redirect);
+            return;
+          }
+        }
+        const html = await response.text();
+        if (applyInlineFormAlert(html)) {
+          reEnable();
+          return;
+        }
+        replaceDocumentFromHtml(html);
+      } catch (error) {
+        reEnable();
+        form.submit();
+      }
+    }
+
+    window.addEventListener('popstate', () => {
+      if (ignorePopstate > 0) {
+        ignorePopstate -= 1;
+        return;
+      }
+      const navTarget = pendingNav;
+      pendingNav = null;
+      if (overlayPushed) {
+        overlayPushed = false;
+        if (navTarget) {
+          runBackHandlers();
+          navigate(navTarget);
+          return;
+        }
+        if (runBackHandlers()) {
+          return;
+        }
+      }
+      directLaunchGuardActive = false;
+      if (navTarget) {
+        navigate(navTarget);
+        return;
+      }
+      const state = currentNavState();
+      if (!isRootUrl(new URL(location.href))
+        && state && state.screen === 'detail' && state.rootBelow === false) {
+        writePending(false);
+        location.replace(homeUrl.href);
+      }
+    });
+
+    // Se la pagina torna dalla bfcache dopo un back, ricaricarla per mostrare
+    // dati aggiornati (es. home dopo logout o nuovi messaggi).
+    window.addEventListener('pageshow', (event) => {
+      if (event.persisted) {
+        window.location.reload();
+      }
+    });
+
+    document.addEventListener('click', (event) => {
+      if (event.defaultPrevented || event.button !== 0
+        || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) {
+        return;
+      }
+      const anchor = event.target && event.target.closest
+        ? event.target.closest('a[href]')
+        : null;
+      if (!anchor) {
+        return;
+      }
+      if (anchor.target && anchor.target !== '_self') {
+        return;
+      }
+      if (anchor.hasAttribute('download') || anchor.dataset.pigeonNative !== undefined) {
+        return;
+      }
+      const rawHref = anchor.getAttribute('href') || '';
+      if (rawHref === '' || rawHref.startsWith('#')) {
+        return;
+      }
+      let targetUrl;
+      try {
+        targetUrl = new URL(anchor.href, location.href);
+      } catch (error) {
+        return;
+      }
+      if (targetUrl.origin !== location.origin || !/^https?:$/.test(targetUrl.protocol)) {
+        return;
+      }
+      event.preventDefault();
+      if (targetUrl.href === location.href) {
+        window.scrollTo(0, 0);
+        return;
+      }
+      navigate(targetUrl.href);
+    }, true);
+
+    document.addEventListener('submit', (event) => {
+      if (event.defaultPrevented) {
+        return;
+      }
+      const form = event.target;
+      if (!(form instanceof HTMLFormElement)) {
+        return;
+      }
+      // Form gestiti interamente da JavaScript (composer e ricerca chat).
+      if (form.hasAttribute('data-composer') || form.hasAttribute('data-chat-search-form')) {
+        return;
+      }
+      if (form.target && form.target !== '_self') {
+        return;
+      }
+      const rawAction = form.getAttribute('action');
+      if (rawAction === null) {
+        return;
+      }
+      let actionUrl;
+      try {
+        // getAttribute: un input chiamato "action" coprirebbe form.action.
+        actionUrl = new URL(rawAction || location.href, location.href);
+      } catch (error) {
+        return;
+      }
+      if (actionUrl.origin !== location.origin || !/^https?:$/.test(actionUrl.protocol)) {
+        return;
+      }
+      const method = (form.getAttribute('method') || 'get').toLowerCase();
+      event.preventDefault();
+      if (method === 'get') {
+        const params = new URLSearchParams();
+        new FormData(form).forEach((value, key) => {
+          if (typeof value === 'string') {
+            params.append(key, value);
+          }
+        });
+        actionUrl.search = params.toString();
+        navigate(actionUrl.href);
+        return;
+      }
+      submitForm(form, actionUrl);
+    }, true);
+
+    return { setOverlay, onBack, navigate };
+  }
+
   function pwaInstallDismissed() {
     try {
       const raw = window.localStorage.getItem(INSTALL_DISMISS_KEY);
@@ -1113,6 +1625,26 @@
     const seen = new Set();
     const CHAT_PERCH_SCALE = 0.55;
     const draftKey = 'pigeon-draft:' + otherUser;
+    let overlaySyncQueued = false;
+
+    function syncOverlayHistory() {
+      if (overlaySyncQueued) {
+        return;
+      }
+      overlaySyncQueued = true;
+      Promise.resolve().then(() => {
+        overlaySyncQueued = false;
+        const open = Boolean(
+          activePicker
+          || activeMenu
+          || (stickerPicker && !stickerPicker.hidden)
+          || (searchPanel && !searchPanel.hidden)
+          || editingMessage !== null
+          || replyTarget !== null
+        );
+        pwaNav.setOverlay(open);
+      });
+    }
 
     function showNote(message) {
       noteEl.textContent = message;
@@ -1127,7 +1659,7 @@
     }
 
     function goToLogin() {
-      window.location.href = loginUrl;
+      pwaNav.navigate(loginUrl);
     }
 
     function canPollHidden() {
@@ -1701,6 +2233,7 @@
     // --- Risposte, modifica, reazioni, ricerca -----------------------------
 
     function updateComposerContext() {
+      syncOverlayHistory();
       if (!composerContext) {
         return;
       }
@@ -1775,6 +2308,7 @@
         }
         activePicker.remove();
         activePicker = null;
+        syncOverlayHistory();
       }
     }
 
@@ -1786,6 +2320,7 @@
         }
         activeMenu.remove();
         activeMenu = null;
+        syncOverlayHistory();
       }
     }
 
@@ -1829,6 +2364,7 @@
       body.appendChild(menu);
       activeMenu = menu;
       row.classList.add('has-menu');
+      syncOverlayHistory();
     }
 
     function stickerNameLabel(sticker) {
@@ -1861,9 +2397,13 @@
       if (!stickerPicker) {
         return;
       }
+      const wasOpen = !stickerPicker.hidden;
       stickerPicker.hidden = true;
       if (stickerToggle) {
         stickerToggle.setAttribute('aria-expanded', 'false');
+      }
+      if (wasOpen) {
+        syncOverlayHistory();
       }
     }
 
@@ -1878,6 +2418,7 @@
       if (stickerToggle) {
         stickerToggle.setAttribute('aria-expanded', 'true');
       }
+      syncOverlayHistory();
     }
 
     function renderPinned(pinned) {
@@ -1993,6 +2534,7 @@
       body.appendChild(picker);
       activePicker = picker;
       row.classList.add('has-picker');
+      syncOverlayHistory();
 
       // Se il messaggio è in fondo alla lista, il picker sotto la bolla
       // finirebbe fuori dall'area visibile (o sotto il composer): aprilo sopra.
@@ -2131,6 +2673,7 @@
         searchInput.focus();
         searchInput.select();
       }
+      syncOverlayHistory();
     }
 
     function closeSearch() {
@@ -2145,6 +2688,7 @@
         searchResultsEl.replaceChildren();
       }
       window.clearTimeout(searchDebounce);
+      syncOverlayHistory();
     }
 
     function renderSearchResults(results) {
@@ -2266,6 +2810,30 @@
       }
     });
 
+    pwaNav.onBack(() => {
+      if (activePicker) {
+        closePicker();
+        return true;
+      }
+      if (activeMenu) {
+        closeMenu();
+        return true;
+      }
+      if (stickerPicker && !stickerPicker.hidden) {
+        closeStickerPicker();
+        return true;
+      }
+      if (searchPanel && !searchPanel.hidden) {
+        closeSearch();
+        return true;
+      }
+      if (editingMessage !== null || replyTarget !== null) {
+        resetComposerContext(true);
+        return true;
+      }
+      return false;
+    });
+
     document.addEventListener('keydown', (event) => {
       if (event.key !== 'Escape') {
         return;
@@ -2316,7 +2884,7 @@
           window.setTimeout(() => row.classList.remove('is-highlighted'), 2600);
         } else {
           const separator = chatUrl.includes('?') ? '&' : '?';
-          window.location.href = chatUrl + separator + 'm=' + encodeURIComponent(String(pinnedMessage.id));
+          pwaNav.navigate(chatUrl + separator + 'm=' + encodeURIComponent(String(pinnedMessage.id)));
         }
       });
     }

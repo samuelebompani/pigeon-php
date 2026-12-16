@@ -17,6 +17,7 @@
   <title><?= e(($pageTitle ?? 'Pigeon') . ' · Pigeon') ?></title>
   <link rel="manifest" href="<?= e(url('manifest.php')) ?>">
   <meta name="pigeon-sw" content="<?= e(url('sw.js')) ?>">
+  <meta name="pigeon-home" content="<?= e(url('index.php')) ?>">
   <link rel="stylesheet" href="<?= e(url('assets/style.css')) ?>">
   <link rel="icon" type="image/svg+xml" href="<?= e(url('assets/favicon.svg')) ?>">
   <link rel="icon" type="image/png" sizes="32x32" href="<?= e(url('assets/favicon-32.png')) ?>">

@@ -100,7 +100,7 @@ foreach ($stats['security_events'] as $event) {
 }
 
 $pageTitle = t('title.admin');
-$withAppJs = false;
+$withAppJs = true;
 $withLottieJs = false;
 require PIGEON_ROOT . '/src/views/header.php';
 ?>

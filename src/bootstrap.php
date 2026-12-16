@@ -273,7 +273,19 @@ function take_flash(): ?array
 
 function redirect(string $path): never
 {
-    header('Location: ' . url($path));
+    $target = url($path);
+
+    // Le PWA in modalità app inviano i form via fetch con questo header:
+    // restituire il redirect in JSON permette al client di sostituire la
+    // voce di cronologia invece di aggiungerne una nuova.
+    if (($_SERVER['HTTP_X_PIGEON_NAVIGATION'] ?? '') === 'replace') {
+        header('Content-Type: application/json; charset=utf-8');
+        header('Cache-Control: no-store');
+        echo json_encode(['redirect' => $target], JSON_UNESCAPED_SLASHES);
+        exit;
+    }
+
+    header('Location: ' . $target);
     exit;
 }
 

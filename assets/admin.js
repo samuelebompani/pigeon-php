@@ -31,7 +31,7 @@
     });
 
     if (updateHash) {
-      history.replaceState(null, '', tabs[index].getAttribute('href'));
+      history.replaceState(history.state, '', tabs[index].getAttribute('href'));
     }
   };
 
