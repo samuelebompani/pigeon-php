@@ -11,9 +11,10 @@ declare(strict_types=1);
 require_once __DIR__ . '/totp.php';
 require_once __DIR__ . '/i18n.php';
 
-const SESSION_IDLE_S = 1800;            // 30 minuti di inattività
-const SESSION_ABSOLUTE_S = 43200;       // 12 ore dall'accesso
-const SESSION_REGENERATE_S = 900;       // rotazione dell'ID ogni 15 minuti
+const SESSION_IDLE_S = 2592000;         // 30 giorni di inattività
+const SESSION_ABSOLUTE_S = 15552000;    // 180 giorni dall'accesso
+const SESSION_REGENERATE_S = 86400;     // rotazione dell'ID ogni 24 ore
+const SESSION_COOKIE_REFRESH_S = 3600;  // rinnovo della scadenza del cookie ogni ora
 const REGISTER_MAX_PER_HOUR = 5;        // per IP
 const SECURITY_EVENT_RETENTION_S = 604800; // 7 giorni
 const TOTP_MAX_FAILS = 5;
@@ -25,10 +26,76 @@ const TOTP_SETUP_S = 600;                // 10 minuti per confermare la configur
 const TRUSTED_DEVICE_DAYS = 30;          // durata del cookie "ricordami"
 const TRUSTED_DEVICE_MAX_PER_USER = 10;  // token attivi per utente
 const TRUSTED_DEVICE_COOKIE = 'pigeon_trusted';
+const REMEMBER_COOKIE = 'pigeon_remember';
+const REMEMBER_DAYS = 30;                // sessione ricordata: 30 giorni di inattività
+const REMEMBER_ABSOLUTE_DAYS = 180;      // durata massima di un token ricordato
+const REMEMBER_MAX_PER_USER = 10;        // token ricordati per utente
 
 function is_api_request(): bool
 {
     return str_contains($_SERVER['SCRIPT_NAME'] ?? '', '/api/');
+}
+
+/**
+ * Directory dedicata per i file di sessione: evita che altri script sullo
+ * stesso hosting, con un gc_maxlifetime più corto, cancellino le sessioni
+ * persistenti di Pigeon. Se non è utilizzabile resta quella di sistema.
+ */
+function pigeon_session_save_path(): ?string
+{
+    $base = sys_get_temp_dir();
+    if ($base === '' || !is_dir($base) || !is_writable($base)) {
+        return null;
+    }
+
+    $dir = rtrim($base, '/\\') . DIRECTORY_SEPARATOR
+        . 'pigeon-sessions-' . substr(hash('sha256', PIGEON_ROOT), 0, 12);
+    if (!is_dir($dir) && !@mkdir($dir, 0700, true) && !is_dir($dir)) {
+        return null;
+    }
+    if (!is_writable($dir)) {
+        return null;
+    }
+
+    return $dir;
+}
+
+function session_cookie_path(): string
+{
+    return BASE_URL === '' ? '/' : rtrim(BASE_URL, '/') . '/';
+}
+
+/**
+ * Parametri del cookie di sessione: persistente (30 giorni, rinnovati
+ * sull'attività) così chiudere browser o PWA non costringe a rifare il login.
+ */
+function session_cookie_options(): array
+{
+    return [
+        'lifetime' => SESSION_IDLE_S,
+        'path' => session_cookie_path(),
+        'domain' => '',
+        'secure' => trusted_device_is_https(),
+        'httponly' => true,
+        'samesite' => 'Lax',
+    ];
+}
+
+function refresh_session_cookie(): void
+{
+    if (session_status() !== PHP_SESSION_ACTIVE || session_id() === '' || headers_sent()) {
+        return;
+    }
+
+    $options = session_cookie_options();
+    setcookie(session_name(), session_id(), [
+        'expires' => time() + (int) $options['lifetime'],
+        'path' => $options['path'],
+        'domain' => $options['domain'],
+        'secure' => $options['secure'],
+        'httponly' => $options['httponly'],
+        'samesite' => $options['samesite'],
+    ]);
 }
 
 function security_headers(bool $https): void
@@ -63,7 +130,7 @@ function security_headers(bool $https): void
  */
 function check_session_security(): void
 {
-    if (empty($_SESSION['user_id'])) {
+    if (empty($_SESSION['user_id']) && !remember_restore_session()) {
         return;
     }
 
@@ -90,6 +157,15 @@ function check_session_security(): void
     if ($now - $regenerated > SESSION_REGENERATE_S) {
         session_regenerate_id(true);
         $_SESSION['last_regenerated'] = $now;
+        refresh_session_cookie();
+        $_SESSION['last_cookie_refresh'] = $now;
+        remember_extend_current((int) $_SESSION['user_id']);
+    } else {
+        $cookieRefreshed = (int) ($_SESSION['last_cookie_refresh'] ?? 0);
+        if ($now - $cookieRefreshed >= SESSION_COOKIE_REFRESH_S) {
+            refresh_session_cookie();
+            $_SESSION['last_cookie_refresh'] = $now;
+        }
     }
 }
 
@@ -197,7 +273,7 @@ function cancel_two_factor(): void
 
 function trusted_device_cookie_path(): string
 {
-    return BASE_URL === '' ? '/' : rtrim(BASE_URL, '/') . '/';
+    return session_cookie_path();
 }
 
 function trusted_device_is_https(): bool
@@ -454,6 +530,276 @@ function trusted_device_forget_all(int $userId): void
     $stmt = db()->prepare('DELETE FROM trusted_devices WHERE user_id = ?');
     $stmt->execute([$userId]);
     trusted_device_clear_cookie();
+}
+
+// --- Accesso persistente ("ricordami") -----------------------------------
+
+function remember_token(): ?string
+{
+    $raw = $_COOKIE[REMEMBER_COOKIE] ?? null;
+    if (!is_string($raw) || preg_match('/^[a-f0-9]{64}$/', $raw) !== 1) {
+        return null;
+    }
+
+    return $raw;
+}
+
+function remember_cookie_clear(): void
+{
+    if (!isset($_COOKIE[REMEMBER_COOKIE])) {
+        return;
+    }
+
+    unset($_COOKIE[REMEMBER_COOKIE]);
+    if (headers_sent()) {
+        return;
+    }
+
+    setcookie(REMEMBER_COOKIE, '', [
+        'expires' => time() - 42000,
+        'path' => session_cookie_path(),
+        'domain' => '',
+        'secure' => trusted_device_is_https(),
+        'httponly' => true,
+        'samesite' => 'Lax',
+    ]);
+}
+
+function remember_cookie_set(string $token, int $expires): void
+{
+    if (headers_sent()) {
+        return;
+    }
+
+    setcookie(REMEMBER_COOKIE, $token, [
+        'expires' => $expires,
+        'path' => session_cookie_path(),
+        'domain' => '',
+        'secure' => trusted_device_is_https(),
+        'httponly' => true,
+        'samesite' => 'Lax',
+    ]);
+    $_COOKIE[REMEMBER_COOKIE] = $token;
+}
+
+function remember_expiry_for(int $now, int $createdAt): int
+{
+    return min(
+        $now + REMEMBER_DAYS * 86400,
+        $createdAt + REMEMBER_ABSOLUTE_DAYS * 86400
+    );
+}
+
+function remember_table_ensure(): void
+{
+    static $done = false;
+    if ($done) {
+        return;
+    }
+
+    $pdo = db();
+    $pdo->exec(
+        "CREATE TABLE IF NOT EXISTS remember_tokens (
+           id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+           user_id INT UNSIGNED NOT NULL,
+           token_hash CHAR(64) NOT NULL,
+           session_epoch INT UNSIGNED NOT NULL DEFAULT 0,
+           user_agent VARCHAR(255) NOT NULL DEFAULT '',
+           ip VARCHAR(45) NOT NULL DEFAULT '',
+           created_at DATETIME NOT NULL,
+           last_used_at DATETIME NOT NULL,
+           expires_at DATETIME NOT NULL,
+           UNIQUE KEY uniq_remember_token (token_hash),
+           KEY idx_remember_user (user_id, expires_at),
+           CONSTRAINT fk_remember_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci"
+    );
+
+    $done = true;
+}
+
+function remember_prune(int $userId): void
+{
+    $pdo = db();
+    $stmt = $pdo->prepare('DELETE FROM remember_tokens WHERE user_id = ? AND expires_at <= ?');
+    $stmt->execute([$userId, now_utc()]);
+
+    $stmt = $pdo->prepare(
+        'SELECT id FROM remember_tokens WHERE user_id = ? ORDER BY last_used_at ASC, id ASC'
+    );
+    $stmt->execute([$userId]);
+    $ids = array_map('intval', $stmt->fetchAll(PDO::FETCH_COLUMN));
+    $excess = count($ids) - (REMEMBER_MAX_PER_USER - 1);
+
+    if ($excess > 0) {
+        $oldest = array_slice($ids, 0, $excess);
+        $placeholders = implode(',', array_fill(0, count($oldest), '?'));
+        $stmt = $pdo->prepare("DELETE FROM remember_tokens WHERE id IN ($placeholders)");
+        $stmt->execute($oldest);
+    }
+}
+
+/**
+ * Crea un nuovo token di accesso persistente per il browser corrente e lo
+ * mette in un cookie HttpOnly. Nel database resta solo l'hash SHA-256.
+ */
+function remember_issue(int $userId): void
+{
+    remember_table_ensure();
+    $pdo = db();
+    $now = time();
+    $token = bin2hex(random_bytes(32));
+    $expires = remember_expiry_for($now, $now);
+
+    $existing = remember_token();
+    if ($existing !== null) {
+        $stmt = $pdo->prepare('DELETE FROM remember_tokens WHERE token_hash = ?');
+        $stmt->execute([hash('sha256', $existing)]);
+    }
+
+    remember_prune($userId);
+
+    $nowSql = now_utc();
+    $stmt = $pdo->prepare(
+        'INSERT INTO remember_tokens
+            (user_id, token_hash, session_epoch, user_agent, ip, created_at, last_used_at, expires_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
+    );
+    $stmt->execute([
+        $userId,
+        hash('sha256', $token),
+        session_epoch_for_user($userId),
+        substr((string) ($_SERVER['HTTP_USER_AGENT'] ?? ''), 0, 255),
+        client_ip(),
+        $nowSql,
+        $nowSql,
+        gmdate('Y-m-d H:i:s', $expires),
+    ]);
+
+    remember_cookie_set($token, $expires);
+}
+
+/**
+ * Revoca il token persistente del browser corrente (usato dal logout).
+ */
+function remember_forget_current(): void
+{
+    $token = remember_token();
+    if ($token !== null) {
+        try {
+            remember_table_ensure();
+            $stmt = db()->prepare('DELETE FROM remember_tokens WHERE token_hash = ?');
+            $stmt->execute([hash('sha256', $token)]);
+        } catch (Throwable $e) {
+            error_log('[pigeon] remember forget: ' . $e->getMessage());
+        }
+    }
+
+    remember_cookie_clear();
+}
+
+/**
+ * Allunga la scadenza del token persistente corrente (e del cookie) finché
+ * l'utente usa l'app, fino al limite assoluto del token.
+ */
+function remember_extend_current(int $userId): void
+{
+    $token = remember_token();
+    if ($token === null) {
+        try {
+            remember_issue($userId);
+        } catch (Throwable $e) {
+            error_log('[pigeon] remember issue: ' . $e->getMessage());
+        }
+        return;
+    }
+
+    try {
+        remember_table_ensure();
+        $stmt = db()->prepare(
+            'SELECT id, created_at FROM remember_tokens
+              WHERE token_hash = ? AND user_id = ? LIMIT 1'
+        );
+        $stmt->execute([hash('sha256', $token), $userId]);
+        $row = $stmt->fetch();
+
+        if ($row === false) {
+            remember_cookie_clear();
+            remember_issue($userId);
+            return;
+        }
+
+        $now = time();
+        $expires = remember_expiry_for($now, utc_ts((string) $row['created_at']));
+        if ($expires <= $now) {
+            $stmt = db()->prepare('DELETE FROM remember_tokens WHERE id = ?');
+            $stmt->execute([(int) $row['id']]);
+            remember_cookie_clear();
+            return;
+        }
+
+        $stmt = db()->prepare(
+            'UPDATE remember_tokens SET last_used_at = ?, expires_at = ? WHERE id = ?'
+        );
+        $stmt->execute([now_utc(), gmdate('Y-m-d H:i:s', $expires), (int) $row['id']]);
+        remember_cookie_set($token, $expires);
+    } catch (Throwable $e) {
+        error_log('[pigeon] remember extend: ' . $e->getMessage());
+    }
+}
+
+/**
+ * Ripristina la sessione dal cookie persistente quando il file di sessione
+ * non c'è più (chiusura app, pulizia sessione dell'hosting). Il token viene
+ * ruotato a ogni ripristino.
+ */
+function remember_restore_session(): bool
+{
+    $token = remember_token();
+    if ($token === null) {
+        return false;
+    }
+
+    try {
+        remember_table_ensure();
+        $stmt = db()->prepare(
+            'SELECT rt.user_id, rt.session_epoch, rt.created_at, rt.expires_at,
+                    u.session_epoch AS user_epoch
+               FROM remember_tokens rt
+               JOIN users u ON u.id = rt.user_id
+              WHERE rt.token_hash = ? LIMIT 1'
+        );
+        $stmt->execute([hash('sha256', $token)]);
+        $row = $stmt->fetch();
+    } catch (Throwable $e) {
+        error_log('[pigeon] remember restore: ' . $e->getMessage());
+        return false;
+    }
+
+    if ($row === false) {
+        remember_cookie_clear();
+        return false;
+    }
+
+    $now = time();
+    $valid = utc_ts((string) $row['expires_at']) > $now
+        && utc_ts((string) $row['created_at']) > $now - REMEMBER_ABSOLUTE_DAYS * 86400
+        && (int) $row['session_epoch'] === (int) $row['user_epoch'];
+
+    if (!$valid) {
+        try {
+            $stmt = db()->prepare('DELETE FROM remember_tokens WHERE token_hash = ?');
+            $stmt->execute([hash('sha256', $token)]);
+        } catch (Throwable $e) {
+            error_log('[pigeon] remember delete: ' . $e->getMessage());
+        }
+        remember_cookie_clear();
+        return false;
+    }
+
+    login_session((int) $row['user_id']);
+
+    return true;
 }
 
 /**

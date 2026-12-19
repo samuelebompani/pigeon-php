@@ -18,7 +18,9 @@ Chat privata 1:1 con un piccione virtuale condiviso. Riscrittura in **PHP 8.1+ e
 - **Fase 2 chat**: sticker animati di Pip, messaggi effimeri con durata per chat,
   messaggio fissato in cima, messaggi salvati personali, divisore "Nuovi messaggi" e
   elenco dei dispositivi fidati con revoca singola dal profilo.
-- Notifiche del browser per nuovi messaggi e versi del piccione (solo con una scheda aperta).
+- **Notifiche Web Push reali** per nuovi messaggi, richieste di chat, versi del piccione e
+  promemoria "piccione affamato", anche con l'app completamente chiusa (con fallback al
+  polling del browser nelle schede aperte).
 - Adozione condivisa di un piccione: richiesta, accettazione, rifiuto, annullamento.
 - Piccione illustrato in SVG animato: nome e personalità casuali, fame che cresce col tempo,
   nutrimento e versi spontanei. Niente frasi umane: solo versi da piccione.
@@ -82,7 +84,10 @@ api/messages.php     GET poll/ricerca / POST invio, modifica, elimina, reazioni
 api/typing.php       POST stato "sta scrivendo..."
 api/pigeon.php       POST request|accept|decline|cancel|feed
 api/notifications.php  conteggi dei messaggi non letti
-assets/app.js        polling, rendering, notifiche, pannello piccione, QR e volo
+api/push.php         configurazione VAPID, subscribe/unsubscribe e notifica di prova
+cron/pigeon-reminders.php  cron: versi del piccione e promemoria piccione affamato
+cron/vapid-keys.php  generatore facoltativo di chiavi VAPID per config.php
+assets/app.js        polling, rendering, notifiche push, pannello piccione, QR e volo
 assets/style.css     tutto lo stile
 assets/fonts/        font locali e relative licenze
 assets/vendor/       qrcode-generator e lottie-web locali (MIT)
@@ -101,6 +106,7 @@ src/chats.php        richieste, blocchi, segnalazioni, messaggi, reazioni, ricer
 src/admin_stats.php  query aggregate per le statistiche anonimizzate dell'admin
 src/pigeon.php       logica e versi del piccione
 src/pigeon_art.php   markup del piccione, Lottie, piccionaia e uovo
+src/push.php         Web Push: crittografia aes128gcm, VAPID, invio e promemoria
 src/views/           header, footer, topbar e menu sicurezza/privacy della chat
 config.sample.php    modello di configurazione
 docker-compose.yml   MySQL 8 locale (solo database)
@@ -309,9 +315,19 @@ Tutte le azioni sono POST con token CSRF e validazione lato server.
 
 - **Password**: Argon2id dove disponibile, con fallback bcrypt; gli hash vecchi vengono
   aggiornati automaticamente al primo login riuscito. Limite di 72 byte per compatibilità.
-- **Sessione**: cookie `HttpOnly`, `SameSite=Lax` e `Secure` sotto HTTPS; ID rigenerato al
-  login e ogni 15 minuti; scadenza per inattività a 30 minuti e assoluta a 12 ore.
-  Il cambio password o della configurazione 2FA invalida le altre sessioni attive.
+- **Sessione persistente (stile app)**: cookie `HttpOnly`, `SameSite=Lax` e `Secure` sotto
+  HTTPS, con scadenza scorrevole di **30 giorni** di inattività (rinnovata a ogni attività) e
+  durata massima di 180 giorni; chiudere browser o PWA non fa più perdere il login. L'ID viene
+  rigenerato al login e ogni 24 ore. I file di sessione usano una directory dedicata con
+  `session.gc_maxlifetime` allineato, così il garbage collector predefinito di PHP non li
+  cancella dopo pochi minuti.
+- **Ricordami di accesso**: oltre alla sessione, Pigeon mette un cookie `pigeon_remember`
+  (HttpOnly, `Secure` sotto HTTPS, 30 giorni scorrevoli, massimo 180) con un token casuale
+  ruotato a ogni ripristino e salvato solo come hash SHA-256 in `remember_tokens`. Se il file
+  di sessione sparisce (chiusura app, pulizia dell'hosting) il login viene ripristinato in
+  automatico senza password. Logout, cambio password e variazioni 2FA lo revocano.
+  La tabella viene creata automaticamente anche su installazioni esistenti.
+- Il cambio password o della configurazione 2FA invalida le altre sessioni attive.
 - **Riautenticazione**: le azioni sensibili del profilo verificano la password corrente con
   rate limit (5 tentativi ogni 15 minuti per IP e username); la disattivazione del 2FA
   richiede anche un codice TOTP o di recupero.
@@ -335,20 +351,39 @@ Tutte le azioni sono POST con token CSRF e validazione lato server.
 - La home mostra un badge accanto a ogni persona con messaggi non letti e aggiorna il titolo
   della scheda con il totale, ad esempio `(3) Nido comune · Pigeon`.
 - In chat, quando la scheda è visibile, i messaggi vengono segnati come letti mentre arrivano.
-- Se le notifiche del browser sono autorizzate, su qualsiasi pagina dell'app (home,
-  profilo, chat, admin) il polling delle attività continua in background ogni 10 secondi e
-  mostra una notifica per i nuovi messaggi e per i versi del piccione, raggruppati per
-  conversazione. Le notifiche usano il service worker (`registration.showNotification`),
-  necessario su Android e sulla PWA installata, con fallback a `new Notification` dove il
-  service worker non è disponibile.
-- Il click sulla notifica apre o riporta in primo piano la chat corrispondente.
-- Le notifiche si attivano dal pulsante 🔔 (home/chat) o dalla sezione Notifiche del profilo.
-  Servono un browser compatibile e il permesso esplicito: senza permesso il polling si ferma
-  quando la scheda è nascosta.
-- Non c'è Web Push: con l'app installata chiusa completamente non arrivano notifiche. È una
-  scelta compatibile con hosting condiviso e senza servizi push esterni.
+- **Web Push reale** (`src/push.php`, `api/push.php`, handler `push` in `sw.js`): i nuovi
+  messaggi, le nuove richieste di chat, i versi del piccione e i promemoria del piccione
+  affamato arrivano anche con Pigeon chiusa. Non servono Composer né servizi esterni:
+  crittografia aes128gcm (RFC 8291), VAPID ES256 (RFC 8292) e invio HTTPS via cURL sono
+  implementati in PHP puro con OpenSSL.
+- Le notifiche si attivano dal pulsante 🔔 (home/chat) o dalla sezione Notifiche del profilo:
+  il browser chiede il permesso e registra la sottoscrizione (`PushManager.subscribe`) in
+  `push_subscriptions`, una riga per dispositivo. La sottoscrizione viene risincronizzata se
+  cambia lingua/dispositivo, e `pushsubscriptionchange` la rinnova se il push service la
+  ruota. Il click sulla notifica apre o riporta in primo piano la chat; se la chat è già
+  visibile in primo piano la notifica ridondante viene soppressa.
+- Requisiti: **HTTPS**. Su Android/Chrome e desktop funziona dal browser o dalla PWA; su
+  iPhone/iPad (iOS 16.4+) funziona solo con la PWA installata dalla schermata Home. Se il
+  browser non supporta `PushManager`, resta il polling del browser nelle schede aperte.
 - Le preferenze *Avvisami dei nuovi messaggi* e *Avvisami quando il piccione tuba* si
-  gestiscono dal profilo e valgono per il polling in background.
+  gestiscono dal profilo e valgono sia per il Web Push sia per il fallback. Il promemoria
+  del piccione affamato usa la preferenza del piccione.
+- Il polling globale (`api/notifications.php?activity=1`) resta come fallback per i
+  dispositivi senza sottoscrizione push; su un dispositivo con push attiva il polling delle
+  notifiche si ferma.
+- Dal profilo si può inviare una **notifica di prova** per verificare il funzionamento.
+- **Chiavi VAPID**: se non sono definite in `config.php` (`VAPID_PUBLIC_KEY`,
+  `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT`), Pigeon genera automaticamente una coppia al primo
+  uso e la conserva nella tabella `push_settings`; `VAPID_SUBJECT` predefinito è l'host web.
+  Per usarle in `config.php` (file non versionato): `php cron/vapid-keys.php` stampa le righe
+  da copiare. Le tabelle `push_subscriptions`, `push_settings` e `push_hunger_reminders`
+  vengono create automaticamente anche su installazioni esistenti.
+- **Cron** (`cron/pigeon-reminders.php`): fa tubare i piccioni attivi e invia i promemoria
+  del piccione affamato (fame ≥ 80, cooldown 12 ore per chat). Conviene eseguirlo ogni
+  15–30 minuti dallo scheduler dell'hosting, ad esempio:
+  `*/15 * * * * /usr/bin/php /percorso/pigeon/cron/pigeon-reminders.php`
+  Lo script funziona solo da CLI (il web restituisce 403) e non richiede sessioni o browser
+  aperti.
 
 ## PWA (app installabile)
 
@@ -406,6 +441,20 @@ Tutte le risposte sono JSON. Le POST richiedono l'header `X-CSRF-Token`.
 - Restituisce `{"total": n, "chats": [{"username": "...", "unread": n}]}` per i soli
   interlocutori con messaggi non letti.
 
+`GET api/push.php?action=config`
+
+- Restituisce la chiave pubblica VAPID, il token CSRF e la lingua corrente; serve al client
+  e al service worker (`pushsubscriptionchange`).
+
+`POST api/push.php` (CSRF)
+
+- `{"action": "subscribe", "subscription": {"endpoint": "...", "keys": {"p256dh": "...", "auth": "..."}}}`
+  registra o aggiorna la sottoscrizione del dispositivo per l'utente corrente (max 10 per
+  utente). Endpoint HTTPS pubblici, chiavi P-256 e auth da 16 byte sono validati dal server.
+- `{"action": "unsubscribe", "endpoint": "..."}` rimuove la sottoscrizione dell'utente.
+- `{"action": "test"}` invia una notifica di prova a tutte le sottoscrizioni dell'utente e
+  restituisce `{"ok": true, "sent": n}`.
+
 `POST api/messages.php` con `{"with": "...", "content": "...", "reply_to_id": <id|null>}`
 
 - Invio messaggio: massimo 20 messaggi per utente ogni 10 secondi (429 oltre).
@@ -447,13 +496,18 @@ php tests/run.php
 
 Testa `current_hunger`, il calcolo dopo il pasto, le fasce e le etichette del piccione, i versi
 per personalità, la validazione di username/password, TOTP (vettori RFC 6238), base32,
-codici di recupero e hashing delle password. Non richiede database né configurazione.
+codici di recupero, hashing delle password e Web Push (HKDF RFC 5869, cifratura/decifratura
+aes128gcm, firma ES256 e header VAPID, validazione sottoscrizioni). Non richiede database né
+configurazione.
 
 ### Verifica manuale
 
 Con due browser e due utenti:
 
-- [ ] Registrazione, login, logout; l'id di sessione cambia dopo il login.
+- [ ] Registrazione, login, logout; l'id di sessione cambia dopo il login. Chiudendo e
+      riaprendo il browser (o la PWA) si resta connessi; la sessione scade dopo 30 giorni
+      di inattività. Cancellando il cookie di sessione ma tenendo `pigeon_remember`, il
+      primo caricamento ripristina il login e ruota il token; il logout revoca il token.
 - [ ] Username con `:` o spazi rifiutato; `chat.php?with=inesistente` → 404; `with=` se
       stessi → errore.
 - [ ] I messaggi compaiono all'altro entro circa 3 secondi; l'HTML è mostrato come testo.
@@ -482,8 +536,16 @@ Con due browser e due utenti:
 - [ ] Con l'app di autenticazione, un codice già usato viene rifiutato (anti-replay).
 - [ ] Una POST senza token CSRF viene rifiutata.
 - [ ] Con la scheda nascosta il polling si ferma (scheda Network del browser) e riparte
-      tornando sulla scheda. Con le notifiche autorizzate il polling continua ogni 10 secondi
-      e compare la notifica del browser.
+      tornando sulla scheda. Sul dispositivo senza push, con le notifiche autorizzate, il
+      polling globale continua ogni 10 secondi e compare la notifica del browser.
+- [ ] Attivando le notifiche push dal profilo (serve HTTPS o localhost) il permesso viene
+      chiesto una volta, la sottoscrizione compare in `push_subscriptions` e la notifica di
+      prova arriva. Con una seconda scheda o PWA chiusa, un nuovo messaggio, un verso del
+      piccione o una richiesta di chat fanno comparire la notifica di sistema; il click apre
+      la chat. Con la chat già visibile in primo piano non arriva una notifica doppia.
+- [ ] Eseguendo `php cron/pigeon-reminders.php` con un piccione attivo affamato viene creato
+      il promemoria (e la riga in `push_hunger_reminders`) e arriva la push; una seconda
+      esecuzione ravvicinata non lo duplica.
 - [ ] Un messaggio dell'altro utente produce un badge in home e il conteggio nel titolo; aprendo
       la chat il badge sparisce.
 - [ ] Dal profilo cambiano username, password e avatar; le preferenze notifiche restano dopo

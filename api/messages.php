@@ -105,6 +105,11 @@ if ($method === 'GET') {
         $pigeonRow = get_pigeon($chatId);
         if (maybe_pigeon_speak($chatId, $now, $pigeonRow)) {
             $pigeonRow = get_pigeon($chatId);
+            try {
+                push_notify_pigeon_coo($chatId, $meId);
+            } catch (Throwable $e) {
+                error_log('[pigeon] push coo: ' . $e->getMessage());
+            }
         }
         $pigeon = pigeon_payload($pigeonRow, $meId, $now);
     }
@@ -253,6 +258,19 @@ if ($method === 'POST') {
             $expiresAt
         );
         set_typing_state($chatId, $meId, false, $now);
+
+        try {
+            push_notify_new_message(
+                $chatId,
+                $meId,
+                (string) $me['username'],
+                (string) $content,
+                $sticker !== '' ? $sticker : null,
+                $isPending
+            );
+        } catch (Throwable $e) {
+            error_log('[pigeon] push message: ' . $e->getMessage());
+        }
 
         json_response([
             'ok' => true,

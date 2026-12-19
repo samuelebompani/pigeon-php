@@ -70,33 +70,34 @@ class ConflictException extends RuntimeException
 }
 
 // --- Sessione -------------------------------------------------------------
-$https = (!empty($_SERVER['HTTPS']) && strtolower((string) $_SERVER['HTTPS']) !== 'off')
-    || (($_SERVER['SERVER_PORT'] ?? '') === '443');
+require_once __DIR__ . '/security.php';
+require_once __DIR__ . '/i18n.php';
 
-if (session_status() === PHP_SESSION_NONE) {
-    $cookiePath = BASE_URL === '' ? '/' : rtrim(BASE_URL, '/') . '/';
+$https = trusted_device_is_https();
+
+if (PHP_SAPI !== 'cli' && session_status() === PHP_SESSION_NONE) {
+    $sessionSavePath = pigeon_session_save_path();
+    if ($sessionSavePath !== null) {
+        session_save_path($sessionSavePath);
+    }
     ini_set('session.use_strict_mode', '1');
     ini_set('session.use_only_cookies', '1');
     ini_set('session.use_trans_sid', '0');
     ini_set('session.cookie_httponly', '1');
+    // I file di sessione devono sopravvivere a lungo quanto la sessione
+    // persistente (altrimenti il gc predefinito di PHP li cancella).
+    ini_set('session.gc_maxlifetime', (string) (SESSION_ABSOLUTE_S + 86400));
+    ini_set('session.gc_probability', '1');
+    ini_set('session.gc_divisor', '100');
     session_name('pigeonsid');
-    session_set_cookie_params([
-        'lifetime' => 0,
-        'path' => $cookiePath,
-        'domain' => '',
-        'secure' => $https,
-        'httponly' => true,
-        'samesite' => 'Lax',
-    ]);
+    session_set_cookie_params(session_cookie_options());
     session_start();
 }
 
 // --- Multilingua ----------------------------------------------------------
-require_once __DIR__ . '/i18n.php';
 init_locale();
 
 // --- Header di sicurezza --------------------------------------------------
-require_once __DIR__ . '/security.php';
 security_headers($https);
 
 // --- Errori non gestiti ---------------------------------------------------
@@ -216,12 +217,42 @@ function char_length(string $value): int
 
 function avatar_emojis(): array
 {
-    return ['🕊️', '🐦', '🪶', '🥚', '🌿', '☕', '🎩', '🌙'];
+    return ['🕊️', '🐦', '🪶', '🥚', '🌿', '☕', '🎩', '🌙',
+        '🦜', '🦉', '🦢', '🐣', '🦆', '🌻', '🍒', '🌈'];
 }
 
 function avatar_colors(): array
 {
-    return ['amber', 'clay', 'moss', 'sky', 'rose', 'teal', 'violet', 'slate'];
+    return ['amber', 'clay', 'moss', 'sky', 'rose', 'teal', 'violet', 'slate',
+        'mint', 'peach', 'ocean', 'sand'];
+}
+
+/**
+ * Illustrazioni nostre selezionabili al posto delle emoji: la chiave viene
+ * salvata in users.avatar_emoji e il file è disegnato dentro l'avatar.
+ */
+function avatar_art(): array
+{
+    return [
+        'art-pip' => 'assets/pip.svg',
+        'art-egg' => 'assets/avatars/egg.svg',
+        'art-dovecote' => 'assets/avatars/dovecote.svg',
+    ];
+}
+
+function avatar_symbols(): array
+{
+    return array_merge(avatar_emojis(), array_keys(avatar_art()));
+}
+
+function avatar_is_art(string $symbol): bool
+{
+    return array_key_exists($symbol, avatar_art());
+}
+
+function avatar_symbol_label(string $symbol): string
+{
+    return avatar_is_art($symbol) ? t('avatar.' . substr($symbol, 4)) : $symbol;
 }
 
 function avatar_color_labels(): array
@@ -243,6 +274,10 @@ function avatar_emoji(array $user): string
 {
     $emoji = (string) ($user['avatar_emoji'] ?? '');
 
+    if (avatar_is_art($emoji)) {
+        return '';
+    }
+
     return in_array($emoji, avatar_emojis(), true) ? $emoji : '🕊️';
 }
 
@@ -255,7 +290,13 @@ function avatar_color(array $user): string
 
 function avatar_class(array $user): string
 {
-    return 'avatar avatar-' . avatar_color($user);
+    $classes = 'avatar avatar-' . avatar_color($user);
+    $symbol = (string) ($user['avatar_emoji'] ?? '');
+    if (avatar_is_art($symbol)) {
+        $classes .= ' avatar-art avatar-art-' . substr($symbol, 4);
+    }
+
+    return $classes;
 }
 
 function set_flash(string $type, string $message): void
@@ -450,6 +491,7 @@ require_once __DIR__ . '/auth.php';
 require_once __DIR__ . '/chats.php';
 require_once __DIR__ . '/pigeon.php';
 require_once __DIR__ . '/pigeon_art.php';
+require_once __DIR__ . '/push.php';
 require_once __DIR__ . '/admin_stats.php';
 
 check_session_security();

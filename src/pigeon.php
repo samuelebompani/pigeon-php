@@ -11,7 +11,7 @@ require_once __DIR__ . '/i18n.php';
  */
 
 const HUNGER_STEP = 5;             // punti di fame
-const HUNGER_INTERVAL_S = 600;     // ogni 10 minuti
+const HUNGER_INTERVAL_S = 2400;    // ogni 40 minuti (fame piena in ~13 ore)
 const FEED_AMOUNT = 40;
 const MAX_HUNGER = 100;
 const PIGEON_START_HUNGER = 30;
@@ -477,7 +477,15 @@ function pigeon_accept(int $chatId, int $me): array
         throw $e;
     }
 
-    return get_pigeon($chatId) ?? throw new RuntimeException(t('pigeon.runtime_not_found_accept'));
+    $activePigeon = get_pigeon($chatId)
+        ?? throw new RuntimeException(t('pigeon.runtime_not_found_accept'));
+    try {
+        push_notify_pigeon_coo($chatId, $me);
+    } catch (Throwable $e) {
+        error_log('[pigeon] push accept: ' . $e->getMessage());
+    }
+
+    return $activePigeon;
 }
 
 /**
@@ -515,10 +523,11 @@ function pigeon_cancel_request(int $chatId, int $me, string $action): void
     }
 }
 
-function pigeon_feed(int $chatId): array
+function pigeon_feed(int $chatId, ?int $actorId = null): array
 {
     $pdo = db();
     $pdo->beginTransaction();
+    $inserted = false;
 
     try {
         $pigeon = pigeon_lock($pdo, $chatId);
@@ -548,6 +557,7 @@ function pigeon_feed(int $chatId): array
                 pick_fed_phrase((string) $pigeon['personality']),
                 $now
             );
+            $inserted = true;
         }
 
         $pdo->commit();
@@ -558,7 +568,16 @@ function pigeon_feed(int $chatId): array
         throw $e;
     }
 
-    return get_pigeon($chatId) ?? throw new RuntimeException(t('pigeon.runtime_not_found_feed'));
+    $fedPigeon = get_pigeon($chatId) ?? throw new RuntimeException(t('pigeon.runtime_not_found_feed'));
+    if ($inserted) {
+        try {
+            push_notify_pigeon_coo($chatId, $actorId ?? 0);
+        } catch (Throwable $e) {
+            error_log('[pigeon] push feed: ' . $e->getMessage());
+        }
+    }
+
+    return $fedPigeon;
 }
 
 // --- Manutenzione ---------------------------------------------------------

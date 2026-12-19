@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" class="pigeon-dovecote-art" viewBox="0 0 120 120" aria-hidden="true" focusable="false"><style>
+.dovecote-shadow{fill:rgba(30,42,53,.16)}
+.dovecote-post{fill:#6a4a2d}
+.dovecote-roof{fill:#805336}
+.dovecote-roof-shade{fill:rgba(30,42,53,.14)}
+.dovecote-house{fill:#b37a4b}
+.dovecote-trim{fill:#d59a62}
+.dovecote-plank{fill:none;stroke:rgba(58,37,22,.28);stroke-width:2;stroke-linecap:round}
+.dovecote-slot{fill:#33231a}
+.dovecote-slot-rim{fill:none;stroke:#8a5c3a;stroke-width:3}
+.dovecote-perch{fill:#e8874d}
+</style>
+  <ellipse class="dovecote-shadow" cx="60" cy="112" rx="27" ry="4"/>
+  <rect class="dovecote-post" x="55" y="96" width="10" height="17" rx="4"/>
+  <path class="dovecote-roof" d="M8 54 L60 15 L112 54 Z"/>
+  <path class="dovecote-roof-shade" d="M60 15 L112 54 L60 54 Z"/>
+  <rect class="dovecote-house" x="20" y="51" width="80" height="49" rx="7"/>
+  <rect class="dovecote-trim" x="17" y="49" width="86" height="6" rx="3"/>
+  <path class="dovecote-plank" d="M32 58 V95"/>
+  <path class="dovecote-plank" d="M60 58 V95"/>
+  <path class="dovecote-plank" d="M88 58 V95"/>
+  <circle class="dovecote-slot" cx="60" cy="72" r="15"/>
+  <circle class="dovecote-slot-rim" cx="60" cy="72" r="18"/>
+  <rect class="dovecote-perch" x="44" y="90" width="32" height="4" rx="2"/>
+</svg>

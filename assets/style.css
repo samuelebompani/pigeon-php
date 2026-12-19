@@ -289,6 +289,10 @@ img {
 .avatar-teal { --avatar-bg: #d9efec; --avatar-ring: #5d9e96; }
 .avatar-violet { --avatar-bg: #eae3f7; --avatar-ring: #8d78c0; }
 .avatar-slate { --avatar-bg: #e6eaee; --avatar-ring: #7d8996; }
+.avatar-mint { --avatar-bg: #dcefe3; --avatar-ring: #6fa383; }
+.avatar-peach { --avatar-bg: #fbe2d5; --avatar-ring: #cf8767; }
+.avatar-ocean { --avatar-bg: #dceaf4; --avatar-ring: #5f8bab; }
+.avatar-sand { --avatar-bg: #f1e8d6; --avatar-ring: #b49a6a; }
 
 .avatar {
   display: inline-flex;
@@ -298,11 +302,15 @@ img {
   height: 2.75rem;
   flex: 0 0 auto;
   border-radius: 50%;
-  background: var(--avatar-bg, var(--surface-3));
+  background:
+    radial-gradient(120% 120% at 30% 20%, rgba(255, 255, 255, 0.85), rgba(255, 255, 255, 0) 55%),
+    var(--avatar-bg, var(--surface-3));
   border: 1.5px solid var(--avatar-ring, var(--border-strong));
   font-size: 1.25rem;
   line-height: 1;
-  box-shadow: inset 0 -6px 14px rgba(30, 42, 53, 0.05);
+  box-shadow:
+    inset 0 -6px 14px rgba(30, 42, 53, 0.05),
+    0 1px 2px rgba(30, 42, 53, 0.06);
 }
 
 .avatar-small {
@@ -318,6 +326,22 @@ img {
   border-width: 3px;
   box-shadow: 0 10px 24px rgba(30, 42, 53, 0.12);
 }
+
+/* Avatar illustrati: l'immagine sta sopra lo sfondo pastello. */
+.avatar-art {
+  position: relative;
+}
+
+.avatar-art::before {
+  content: '';
+  position: absolute;
+  inset: 15%;
+  background: var(--avatar-img) center / contain no-repeat;
+}
+
+.avatar-art-pip { --avatar-img: url('pip.svg'); }
+.avatar-art-egg { --avatar-img: url('avatars/egg.svg'); }
+.avatar-art-dovecote { --avatar-img: url('avatars/dovecote.svg'); }
 
 .avatar-wrap {
   position: relative;
@@ -1094,27 +1118,49 @@ img {
 
 .home-list--piccionaia .user-list {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
-  gap: 0.5rem;
+  grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
+  gap: 0.65rem;
   padding: 0.15rem 0.7rem 0.75rem;
+  align-items: stretch;
 }
 
-.home-list--piccionaia .user-row {
+.home-list--piccionaia .nest-card {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
   height: 100%;
-  padding: 0.7rem 0.75rem;
-  border-color: #ecd9c1;
+  overflow: hidden;
+  border: 1px solid #ecd9c1;
   border-radius: 15px;
   background: linear-gradient(180deg, #fffdfa, #fbf1e4);
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.9),
     0 1px 0 rgba(90, 58, 32, 0.04);
+  transition: border-color 0.15s ease, background 0.15s ease, box-shadow 0.15s ease, transform 0.15s ease;
 }
 
-.home-list--piccionaia .user-row:hover {
+.home-list--piccionaia .nest-card:hover {
   transform: translateY(-1px);
   border-color: #dfc3a0;
   background: linear-gradient(180deg, #fffaf2, #f8ead8);
   box-shadow: 0 8px 18px rgba(122, 78, 38, 0.12);
+}
+
+.home-list--piccionaia .user-row {
+  flex: 1 1 auto;
+  height: auto;
+  padding: 0.7rem 0.75rem;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+.home-list--piccionaia .user-row:hover {
+  transform: none;
+  border-color: transparent;
+  background: rgba(255, 255, 255, 0.35);
+  box-shadow: none;
 }
 
 .home-list--piccionaia .avatar-wrap {
@@ -1128,6 +1174,67 @@ img {
 
 .home-list--piccionaia .avatar-status {
   border-color: #fbf1e4;
+}
+
+/* Fame e pasto direttamente nella casella della piccionaia. */
+.nest-pigeon {
+  margin: 0 0.65rem 0.65rem;
+  padding: 0.55rem 0.65rem 0.6rem;
+  border: 1px solid rgba(138, 92, 58, 0.16);
+  border-radius: 12px;
+  background: rgba(255, 253, 248, 0.72);
+}
+
+.nest-pigeon-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.nest-pigeon-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.86rem;
+  font-weight: 650;
+  color: var(--wood-strong);
+}
+
+.nest-pigeon-hunger {
+  flex: 0 0 auto;
+  font-size: 0.76rem;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  color: var(--hunger-color, var(--muted));
+}
+
+.nest-pigeon-track {
+  margin: 0.35rem 0 0.45rem;
+}
+
+.nest-pigeon-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.nest-pigeon-state {
+  font-size: 0.76rem;
+  color: var(--muted);
+}
+
+.nest-feed-form {
+  margin: 0;
+}
+
+.nest-feed-btn {
+  min-height: 1.95rem;
+  padding: 0.3rem 0.7rem;
+  font-size: 0.78rem;
+  border-radius: 9px;
 }
 
 .user-list {
@@ -1647,6 +1754,13 @@ img {
   background: var(--surface-2);
   font-size: 1.35rem;
   transition: border-color 0.15s ease, background 0.15s ease, transform 0.15s ease;
+}
+
+.choice-face-art img {
+  display: block;
+  width: 34px;
+  height: 34px;
+  object-fit: contain;
 }
 
 .choice:hover .choice-face {
@@ -3846,6 +3960,28 @@ html:has(body.chat-page) {
     padding: 0;
   }
 
+  /* Tastiera aperta: lo spazio verticale è pochissimo. Testata del sito e
+     pannello del piccione spariscono finché si scrive, così i messaggi
+     restano leggibili. La classe arriva da app.js (iOS); il fallback su
+     max-height copre Android, dove il layout viewport si ridimensiona da
+     solo (interactive-widget=resizes-content). */
+  body.chat-page.keyboard-open .topbar,
+  body.chat-page.keyboard-open .pigeon-panel {
+    display: none;
+  }
+
+  /* La safe area in fondo è coperta dalla tastiera: niente padding extra. */
+  body.chat-page.keyboard-open .composer {
+    padding-bottom: 0.7rem;
+  }
+
+  @media (max-height: 520px) {
+    .chat-page .topbar,
+    .chat-page .pigeon-panel {
+      display: none;
+    }
+  }
+
   .chat {
     border: 0;
     border-top: 1px solid var(--border);
@@ -5576,5 +5712,123 @@ body {
 
   .install-prompt-text {
     font-size: 0.8rem;
+  }
+}
+
+/* --- Stabilità del layout: avvisi e banner non spostano più i blocchi ---- */
+
+.flash {
+  position: fixed;
+  top: calc(0.9rem + env(safe-area-inset-top));
+  left: 50%;
+  z-index: 95;
+  width: min(34rem, calc(100vw - 1.5rem));
+  margin: 0;
+  padding: 0.78rem 2.7rem 0.78rem 1rem;
+  box-shadow:
+    0 16px 38px rgba(34, 48, 61, 0.18),
+    0 2px 6px rgba(34, 48, 61, 0.08);
+  transform: translateX(-50%);
+  animation: flash-toast-in 0.22s ease-out;
+  transition: opacity 0.2s ease, transform 0.2s ease;
+}
+
+.flash.is-hiding {
+  opacity: 0;
+  transform: translate(-50%, -0.4rem);
+  pointer-events: none;
+}
+
+.flash-close {
+  position: absolute;
+  top: 50%;
+  right: 0.6rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.8rem;
+  height: 1.8rem;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: inherit;
+  font-size: 1.1rem;
+  line-height: 1;
+  opacity: 0.7;
+  transform: translateY(-50%);
+  cursor: pointer;
+}
+
+.flash-close:hover,
+.flash-close:focus-visible {
+  opacity: 1;
+  background: rgba(34, 48, 61, 0.08);
+}
+
+@keyframes flash-toast-in {
+  from {
+    opacity: 0;
+    transform: translate(-50%, -0.5rem);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, 0);
+  }
+}
+
+/* Il banner PWA resta un avviso sovrapposto: compare quando vuole senza
+   spingere in basso header, ricerca e piccionaia. */
+.install-prompt {
+  position: fixed;
+  left: 50%;
+  bottom: calc(0.9rem + env(safe-area-inset-bottom));
+  z-index: 60;
+  width: min(34rem, calc(100vw - 1.5rem));
+  margin: 0;
+  transform: translateX(-50%);
+  animation: install-toast-in 0.22s ease-out;
+}
+
+.chat-shell > .install-prompt {
+  bottom: calc(5.2rem + env(safe-area-inset-bottom));
+  margin: 0;
+}
+
+body.chat-page.keyboard-open .install-prompt {
+  display: none;
+}
+
+@keyframes install-toast-in {
+  from {
+    opacity: 0;
+    transform: translate(-50%, 0.6rem);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, 0);
+  }
+}
+
+@media (max-width: 640px) {
+  .flash {
+    top: calc(0.6rem + env(safe-area-inset-top));
+    width: calc(100vw - 1.2rem);
+    padding: 0.7rem 2.5rem 0.7rem 0.85rem;
+    font-size: 0.84rem;
+  }
+
+  .install-prompt {
+    width: calc(100vw - 1.2rem);
+    margin: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .flash,
+  .flash.is-hiding,
+  .install-prompt {
+    animation: none;
+    transition: none;
   }
 }

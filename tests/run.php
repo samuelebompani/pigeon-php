@@ -12,6 +12,7 @@ require_once __DIR__ . '/../src/totp.php';
 require_once __DIR__ . '/../src/i18n.php';
 require_once __DIR__ . '/../src/chats.php';
 require_once __DIR__ . '/../src/admin_stats.php';
+require_once __DIR__ . '/../src/push.php';
 
 $checks = 0;
 $failures = 0;
@@ -274,6 +275,142 @@ check('percentuale arrotondata e limitata', percent_of(1, 3) === 33
     && percent_of(5, 0) === 0
     && percent_of(9, 4) === 100);
 
+// --- Web Push -------------------------------------------------------------
+
+check('base64url roundtrip binario', (static function (): bool {
+    $data = '';
+    for ($i = 0; $i < 256; $i++) {
+        $data .= chr($i);
+    }
+    $encoded = push_base64url_encode($data);
+
+    return !str_contains($encoded, '+') && !str_contains($encoded, '/') && !str_contains($encoded, '=')
+        && push_base64url_decode($encoded) === $data;
+})());
+check('base64url non valido', push_base64url_decode('!!!') === null);
+
+// RFC 5869, Test Case 1
+$ikm = str_repeat("\x0b", 22);
+$salt = hex2bin('000102030405060708090a0b0c');
+$info = hex2bin('f0f1f2f3f4f5f6f7f8f9');
+$prk = push_hkdf_extract($salt, $ikm);
+$okm = push_hkdf_expand($prk, $info, 42);
+check('HKDF extract RFC 5869', bin2hex($prk) === '077709362c2e32df0ddc3f0dc47bba6390b6c73bb50f9c3122ec844ad7c2b3e5');
+check('HKDF expand RFC 5869', bin2hex($okm) === '3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf34007208d5b887185865');
+
+$uaKey = push_generate_ec_key();
+$uaPublic = push_ec_public_raw($uaKey);
+check('chiave EC pubblica non compressa di 65 byte', is_string($uaPublic) && strlen($uaPublic) === 65 && ord($uaPublic[0]) === 0x04);
+check('PEM pubblica creata dalla chiave grezza', push_ec_public_pem($uaPublic ?? '') !== null);
+
+$authSecret = random_bytes(16);
+$subscription = [
+    'endpoint' => 'https://fcm.googleapis.com/fcm/send/abc123',
+    'p256dh' => push_base64url_encode($uaPublic ?? ''),
+    'auth' => push_base64url_encode($authSecret),
+];
+check('sottoscrizione valida accettata', push_valid_subscription(['endpoint' => $subscription['endpoint'], 'keys' => [
+    'p256dh' => $subscription['p256dh'],
+    'auth' => $subscription['auth'],
+]]));
+check('endpoint http rifiutato', !push_valid_subscription(['endpoint' => 'http://fcm.googleapis.com/x', 'keys' => [
+    'p256dh' => $subscription['p256dh'],
+    'auth' => $subscription['auth'],
+]]));
+check('endpoint localhost rifiutato', !push_valid_subscription(['endpoint' => 'https://localhost/x', 'keys' => [
+    'p256dh' => $subscription['p256dh'],
+    'auth' => $subscription['auth'],
+]]));
+check('chiave auth di lunghezza errata rifiutata', !push_valid_subscription(['endpoint' => $subscription['endpoint'], 'keys' => [
+    'p256dh' => $subscription['p256dh'],
+    'auth' => push_base64url_encode('corta'),
+]]));
+
+// Cifratura aes128gcm: verifica decifrando con la chiave privata del browser.
+$senderKey = push_generate_ec_key();
+$saltBytes = random_bytes(16);
+$payloadJson = '{"title":"Ciao","body":"Prova"}';
+$encrypted = push_encrypt_payload($subscription, $payloadJson, $saltBytes, $senderKey);
+$decryptedOk = false;
+if (is_string($encrypted) && strlen($encrypted) > 86 + 16) {
+    $saltRead = substr($encrypted, 0, 16);
+    $rs = unpack('N', substr($encrypted, 16, 4))[1] ?? 0;
+    $idLen = ord($encrypted[20]);
+    $asPublic = substr($encrypted, 21, $idLen);
+    $rest = substr($encrypted, 21 + $idLen);
+    $ciphertext = substr($rest, 0, -16);
+    $tag = substr($rest, -16);
+    $asPem = push_ec_public_pem($asPublic);
+    $ecdh = is_string($asPem) ? openssl_pkey_derive($asPem, $uaKey, 32) : false;
+    if (is_string($ecdh)) {
+        $prkKey = push_hkdf_extract($authSecret, $ecdh);
+        $ikm = push_hkdf_expand($prkKey, "WebPush: info\0" . $uaPublic . $asPublic, 32);
+        $prkPayload = push_hkdf_extract($saltRead, $ikm);
+        $cek = push_hkdf_expand($prkPayload, "Content-Encoding: aes128gcm\0", 16);
+        $nonce = push_hkdf_expand($prkPayload, "Content-Encoding: nonce\0", 12);
+        $plain = openssl_decrypt($ciphertext, 'aes-128-gcm', $cek, OPENSSL_RAW_DATA, $nonce, $tag, '');
+        $decryptedOk = $saltRead === $saltBytes && $rs === 4096 && $idLen === 65
+            && $asPublic === push_ec_public_raw($senderKey)
+            && $plain === $payloadJson . "\x02";
+    }
+}
+check('payload aes128gcm cifrato e decifrabile', $decryptedOk);
+check('payload rifiutato con chiave auth invalida', push_encrypt_payload(
+    array_merge($subscription, ['auth' => push_base64url_encode('x')]),
+    $payloadJson
+) === null);
+
+// Firma ECDSA in formato JWS ES256 (R||S da 64 byte).
+$probe = 'probe';
+openssl_sign($probe, $probeDer, $uaKey, OPENSSL_ALGO_SHA256);
+$probeRaw = push_der_to_raw_signature($probeDer);
+check('firma DER convertita in R||S da 64 byte', is_string($probeRaw) && strlen($probeRaw) === 64);
+check('firma DER malformata rifiutata', push_der_to_raw_signature("\x30\x01\x00") === null);
+
+// Header VAPID: usa chiavi configurate per non toccare il database.
+$vapidKey = push_generate_ec_key();
+$vapidPublic = push_ec_public_raw($vapidKey) ?? '';
+$vapidPrivatePem = push_export_private_key($vapidKey) ?? '';
+define('VAPID_PUBLIC_KEY', push_base64url_encode($vapidPublic));
+define('VAPID_PRIVATE_KEY', $vapidPrivatePem);
+define('VAPID_SUBJECT', 'mailto:test@example.com');
+$vapidPublicPem = push_ec_public_pem($vapidPublic) ?? '';
+$vapidHeader = push_vapid_header('https://fcm.googleapis.com/fcm/send/abc123');
+$vapidOk = false;
+if (is_string($vapidHeader) && str_starts_with($vapidHeader, 'vapid t=')) {
+    $parts = explode(', k=', substr($vapidHeader, 8), 2);
+    $jwt = $parts[0] ?? '';
+    $keyPart = $parts[1] ?? '';
+    $segments = explode('.', $jwt);
+    if (count($segments) === 3 && $keyPart === VAPID_PUBLIC_KEY) {
+        $headerJson = json_decode((string) push_base64url_decode($segments[0]), true);
+        $claimsJson = json_decode((string) push_base64url_decode($segments[1]), true);
+        $rawSig = push_base64url_decode($segments[2]);
+        if (is_array($headerJson) && is_array($claimsJson) && is_string($rawSig) && strlen($rawSig) === 64) {
+            $r = ltrim(substr($rawSig, 0, 32), "\0");
+            $s = ltrim(substr($rawSig, 32, 32), "\0");
+            if ($r === '' || (ord($r[0]) & 0x80) !== 0) {
+                $r = "\0" . $r;
+            }
+            if ($s === '' || (ord($s[0]) & 0x80) !== 0) {
+                $s = "\0" . $s;
+            }
+            $seqBody = "\x02" . chr(strlen($r)) . $r . "\x02" . chr(strlen($s)) . $s;
+            $der = "\x30" . chr(strlen($seqBody)) . $seqBody;
+            $vapidOk = ($headerJson['alg'] ?? '') === 'ES256'
+                && ($headerJson['typ'] ?? '') === 'JWT'
+                && ($claimsJson['aud'] ?? '') === 'https://fcm.googleapis.com'
+                && ($claimsJson['sub'] ?? '') === 'mailto:test@example.com'
+                && ($claimsJson['exp'] ?? 0) > time()
+                && openssl_verify($segments[0] . '.' . $segments[1], $der, $vapidPublicPem, OPENSSL_ALGO_SHA256) === 1;
+        }
+    }
+}
+check('header VAPID JWT ES256 valido', $vapidOk);
+
+check('anteprima testo push compatta gli spazi', push_text_preview("ciao \n  mondo", 20) === 'ciao mondo');
+check('anteprima testo push tronca con ellissi', push_text_preview('abcdefghij', 5) === 'abcd…');
+
 // --- Multilingua ----------------------------------------------------------
 
 $itKeys = array_keys(locale_catalog('it'));
@@ -284,6 +421,7 @@ check('stesse chiavi nei cataloghi italiano e inglese', $itKeys === $enKeys);
 check('lingua predefinita italiano', current_locale() === 'it');
 check('interpolazione segnaposto', t('home.greeting', ['username' => 'Ada']) === 'Ciao, Ada');
 check('chiave mancante restituisce la chiave', t('chiave.inesistente') === 'chiave.inesistente');
+check('t_locale sceglie la lingua senza cambiare quella corrente', t_locale('en', 'home.greeting', ['username' => 'Ada']) === 'Hi, Ada' && current_locale() === 'it');
 
 $previousLocale = $_SESSION['locale'] ?? null;
 $_SESSION['locale'] = 'en';

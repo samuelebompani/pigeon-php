@@ -30,6 +30,27 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 set_flash('success', t('home.flash_request_cancelled'));
                 break;
 
+            case 'feed':
+                $chat = find_chat_by_id((int) $chatId);
+                if ($chat === null
+                    || ((int) $chat['user_a_id'] !== $meId && (int) $chat['user_b_id'] !== $meId)) {
+                    throw new NotFoundException(t('chat_request.error_chat_not_found'));
+                }
+                if ((string) $chat['status'] !== 'accepted') {
+                    throw new ConflictException(t('chat_request.error_pigeon_locked'));
+                }
+                $otherId = (int) $chat['user_a_id'] === $meId
+                    ? (int) $chat['user_b_id']
+                    : (int) $chat['user_a_id'];
+                if (is_blocked_between($meId, $otherId)) {
+                    throw new InvalidArgumentException(t('chat_request.error_unavailable'));
+                }
+                $fedPigeon = pigeon_feed((int) $chatId, $meId);
+                set_flash('success', t('home.flash_fed', [
+                    'name' => (string) ($fedPigeon['name'] ?? t('js.pigeon_default')),
+                ]));
+                break;
+
             default:
                 throw new InvalidArgumentException(t('errors.action_unknown'));
         }
@@ -41,6 +62,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 }
 
 $flash = take_flash();
+$now = time();
 $users = list_chats_with_status($meId);
 $incoming = list_incoming_requests($meId);
 $outgoing = list_outgoing_requests($meId);
@@ -82,7 +104,7 @@ require PIGEON_ROOT . '/src/views/header.php';
         <p class="flash flash-<?= e((string) $flash['type']) ?>" role="status"><?= e((string) $flash['message']) ?></p>
       <?php endif; ?>
 
-      <section class="home-search" aria-labelledby="cerca-titolo">
+      <section class="home-search" aria-labelledby="cerca-titolo" data-anchor-id="home-search">
         <div class="list-head">
           <div class="list-title">
             <h2 id="cerca-titolo"><?= e(t('home.search_title')) ?></h2>
@@ -148,7 +170,7 @@ require PIGEON_ROOT . '/src/views/header.php';
       </section>
 
       <?php if ($incoming !== []): ?>
-        <section class="home-list request-list request-list--incoming" aria-labelledby="richieste-ricevute">
+        <section class="home-list request-list request-list--incoming" aria-labelledby="richieste-ricevute" data-anchor-id="incoming-requests">
           <div class="list-head">
             <div class="list-title">
               <h2 id="richieste-ricevute"><?= e(t('home.incoming_title')) ?></h2>
@@ -157,7 +179,7 @@ require PIGEON_ROOT . '/src/views/header.php';
           </div>
           <ul class="request-grid">
             <?php foreach ($incoming as $request): ?>
-              <li class="request-card">
+              <li class="request-card" data-anchor-id="request-in:<?= e((string) $request['username']) ?>">
                 <a class="request-user" href="<?= e(url('chat.php?with=' . rawurlencode((string) $request['username']))) ?>">
                   <span class="avatar-wrap">
                     <span class="<?= e(avatar_class($request)) ?> avatar-small" aria-hidden="true"><?= e(avatar_emoji($request)) ?></span>
@@ -192,7 +214,7 @@ require PIGEON_ROOT . '/src/views/header.php';
         </section>
       <?php endif; ?>
 
-      <section class="home-list home-list--piccionaia" aria-labelledby="piccionaia">
+      <section class="home-list home-list--piccionaia" aria-labelledby="piccionaia" data-anchor-id="piccionaia">
         <div class="list-head">
           <div class="list-title">
             <span class="piccionaia-mark" aria-hidden="true"><?= pigeon_dovecote_svg() ?></span>
@@ -217,8 +239,14 @@ require PIGEON_ROOT . '/src/views/header.php';
               $statusLabel = $status === 'active'
                   ? t('home.status_active')
                   : ($status === 'pending' ? t('home.status_pending') : t('home.status_none'));
+              $hasPigeon = $status === 'active' && !empty($other['pigeon_name']);
+              $hunger = $hasPigeon ? current_hunger([
+                  'hunger' => $other['pigeon_hunger'],
+                  'hunger_updated_at' => $other['pigeon_hunger_updated_at'],
+              ], $now) : 0;
+              $hungerClass = $hunger >= 80 ? 'hunger-high' : ($hunger >= 40 ? 'hunger-mid' : 'hunger-low');
               ?>
-              <li>
+              <li class="nest-card<?= $hasPigeon ? ' nest-card--pigeon' : '' ?>" data-anchor-id="nest:<?= e((string) $other['username']) ?>">
                 <a class="user-row" href="<?= e(url('chat.php?with=' . rawurlencode((string) $other['username']))) ?>">
                   <span class="avatar-wrap">
                     <span class="<?= e(avatar_class($other)) ?>" aria-hidden="true"><?= e(avatar_emoji($other)) ?></span>
@@ -232,6 +260,30 @@ require PIGEON_ROOT . '/src/views/header.php';
                     <?= $unread === 0 ? 'hidden' : '' ?>><?= e((string) $unread) ?></span>
                   <span class="chevron" aria-hidden="true">›</span>
                 </a>
+                <?php if ($hasPigeon): ?>
+                  <div class="nest-pigeon <?= e($hungerClass) ?>">
+                    <div class="nest-pigeon-head">
+                      <span class="nest-pigeon-name"><?= e((string) $other['pigeon_name']) ?></span>
+                      <span class="nest-pigeon-hunger"><?= e(t('home.hunger', ['percent' => $hunger])) ?></span>
+                    </div>
+                    <div class="hunger-track nest-pigeon-track">
+                      <progress class="hunger-bar <?= e($hungerClass) ?>" max="100" value="<?= e((string) $hunger) ?>"
+                                aria-label="<?= e(t('nido.hunger_aria', ['percent' => $hunger])) ?>"></progress>
+                    </div>
+                    <div class="nest-pigeon-foot">
+                      <span class="nest-pigeon-state"><?= e(hunger_label($hunger)) ?></span>
+                      <form method="post" action="<?= e(url('index.php')) ?>" class="nest-feed-form">
+                        <input type="hidden" name="csrf_token" value="<?= e(csrf_token()) ?>">
+                        <input type="hidden" name="action" value="feed">
+                        <input type="hidden" name="chat_id" value="<?= e((string) $other['chat_id']) ?>">
+                        <button class="btn btn-green btn-small nest-feed-btn" type="submit"
+                                aria-label="<?= e(t('nido.feed', ['name' => (string) $other['pigeon_name']])) ?>">
+                          <?= e(t('home.feed')) ?>
+                        </button>
+                      </form>
+                    </div>
+                  </div>
+                <?php endif; ?>
               </li>
             <?php endforeach; ?>
           </ul>
@@ -239,7 +291,7 @@ require PIGEON_ROOT . '/src/views/header.php';
       </section>
 
       <?php if ($outgoing !== []): ?>
-        <section class="home-list request-list request-list--outgoing" aria-labelledby="richieste-inviate">
+        <section class="home-list request-list request-list--outgoing" aria-labelledby="richieste-inviate" data-anchor-id="outgoing-requests">
           <div class="list-head">
             <div class="list-title">
               <h2 id="richieste-inviate"><?= e(t('home.outgoing_title')) ?></h2>
@@ -248,7 +300,7 @@ require PIGEON_ROOT . '/src/views/header.php';
           </div>
           <ul class="request-grid">
             <?php foreach ($outgoing as $request): ?>
-              <li class="request-card">
+              <li class="request-card" data-anchor-id="request-out:<?= e((string) $request['username']) ?>">
                 <a class="request-user" href="<?= e(url('chat.php?with=' . rawurlencode((string) $request['username']))) ?>">
                   <span class="avatar-wrap">
                     <span class="<?= e(avatar_class($request)) ?> avatar-small" aria-hidden="true"><?= e(avatar_emoji($request)) ?></span>

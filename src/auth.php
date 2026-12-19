@@ -233,12 +233,19 @@ function login_session(int $userId): void
         'login_at' => $now,
         'last_seen' => $now,
         'last_regenerated' => $now,
+        'last_cookie_refresh' => $now,
         'session_epoch' => session_epoch_for_user($userId),
     ];
     if (is_string($locale) && is_supported_locale($locale)) {
         $_SESSION['locale'] = $locale;
     }
     unset($_SESSION['pending_2fa'], $_SESSION['totp_setup'], $_SESSION['totp_new_codes']);
+
+    try {
+        remember_issue($userId);
+    } catch (Throwable $e) {
+        error_log('[pigeon] remember issue: ' . $e->getMessage());
+    }
 }
 
 /**
@@ -256,6 +263,7 @@ function invalidate_session(): void
 
 function destroy_session(): void
 {
+    remember_forget_current();
     $_SESSION = [];
 
     if (ini_get('session.use_cookies')) {
@@ -360,7 +368,7 @@ function update_password(int $userId, string $current, string $new, string $conf
 
 function update_avatar(int $userId, string $emoji, string $color): void
 {
-    if (!in_array($emoji, avatar_emojis(), true) || !in_array($color, avatar_colors(), true)) {
+    if (!in_array($emoji, avatar_symbols(), true) || !in_array($color, avatar_colors(), true)) {
         throw new InvalidArgumentException(t('auth.avatar_invalid'));
     }
 

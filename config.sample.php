@@ -15,3 +15,11 @@ define('BASE_URL', '');
 
 // true solo in locale: mostra gli errori PHP a schermo.
 define('APP_DEBUG', false);
+
+// Web Push (VAPID), facoltativo. Se non definisci le chiavi, Pigeon ne genera
+// una coppia al primo uso e la salva nella tabella push_settings del DB.
+// Per generarli: php cron/vapid-keys.php (poi incolla qui l'output).
+// VAPID_SUBJECT deve essere un mailto: o un URL https del tuo sito.
+// define('VAPID_PUBLIC_KEY', '');
+// define('VAPID_PRIVATE_KEY', '');
+// define('VAPID_SUBJECT', 'mailto:tua-email@esempio.it');

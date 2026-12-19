@@ -61,9 +61,11 @@ function locale_catalog(string $locale): array
  * Traduce una chiave e sostituisce i segnaposto `:nome`.
  * Se la chiave manca nella lingua corrente usa l'italiano, poi la chiave.
  */
-function t(string $key, array $params = []): string
+function t_locale(string $locale, string $key, array $params = []): string
 {
-    $locale = current_locale();
+    if (!is_supported_locale($locale)) {
+        $locale = DEFAULT_LOCALE;
+    }
     $catalog = locale_catalog($locale);
     $text = $catalog[$key] ?? null;
 
@@ -84,6 +86,11 @@ function t(string $key, array $params = []): string
     }
 
     return strtr($text, $replace);
+}
+
+function t(string $key, array $params = []): string
+{
+    return t_locale(current_locale(), $key, $params);
 }
 
 function set_locale(string $locale): bool

@@ -5,6 +5,10 @@
   const CHAT_HIDDEN_POLL_MS = 10000;
   const HOME_POLL_MS = 15000;
   const MAX_BACKOFF_MS = 30000;
+  const SCROLL_RESTORE_KEY = 'pigeon.scrollRestore';
+  const SCROLL_RESTORE_MAX_AGE_MS = 15000;
+  const PUSH_SYNC_KEY = 'pigeon.push.sync';
+  const PUSH_SYNC_TTL_MS = 24 * 60 * 60 * 1000;
   const i18nMeta = document.querySelector('meta[name="pigeon-i18n"]');
   let I18N = { locale: 'it', strings: {} };
   try {
@@ -43,7 +47,11 @@
   const lottieStages = new WeakMap();
   const reduceMotionQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
   const FLIGHT_ABORT = Symbol('flight-abort');
+  const pushState = { active: false, registration: null };
 
+  restoreScrollSnapshot();
+  initFlashes();
+  initFormStability();
   initBrowserNotifications();
   initGlobalNotifications();
   initTotpQr();
@@ -51,6 +59,7 @@
   initPwa();
   initPigeonFlight();
   initInvite();
+  initAvatarPreview();
   initStaticPigeonLotties();
 
   const chat = document.querySelector('[data-chat]');
@@ -73,6 +82,172 @@
       node.textContent = text;
     }
     return node;
+  }
+
+  // --- Stabilità del layout: avvisi e posizione dopo un'azione ------------
+
+  function initFlashes() {
+    document.querySelectorAll('.flash').forEach((flash) => {
+      if (!(flash instanceof HTMLElement)) {
+        return;
+      }
+      const close = el('button', 'flash-close', '×');
+      close.type = 'button';
+      close.setAttribute('aria-label', t('js.dismiss'));
+      close.title = t('js.dismiss');
+
+      const dismiss = () => {
+        if (flash.classList.contains('is-hiding')) {
+          return;
+        }
+        flash.classList.add('is-hiding');
+        window.setTimeout(() => flash.remove(), reduceMotionQuery.matches ? 0 : 220);
+      };
+      close.addEventListener('click', dismiss);
+      flash.appendChild(close);
+
+      // Gli esiti positivi spariscono da soli; gli errori restano finché non
+      // vengono letti o chiusi.
+      if (flash.classList.contains('flash-success') || flash.classList.contains('flash-info')) {
+        const timer = window.setTimeout(dismiss, 5500);
+        flash.addEventListener('mouseenter', () => window.clearTimeout(timer), { once: true });
+        flash.addEventListener('focusin', () => window.clearTimeout(timer), { once: true });
+      }
+    });
+  }
+
+  function initFormStability() {
+    // Anche fuori dalla PWA installata i form POST ricaricano la pagina:
+    // salviamo qui la posizione prima che il browser navighi, così al ritorno
+    // i blocchi restano dove l'utente li aveva lasciati.
+    document.addEventListener('submit', (event) => {
+      if (event.defaultPrevented) {
+        return;
+      }
+      const form = event.target;
+      if (!(form instanceof HTMLFormElement)) {
+        return;
+      }
+      if (form.target && form.target !== '_self') {
+        return;
+      }
+      const method = (form.getAttribute('method') || 'get').toLowerCase();
+      if (method !== 'post') {
+        return;
+      }
+      const rawAction = form.getAttribute('action');
+      if (rawAction === null) {
+        return;
+      }
+      let actionUrl;
+      try {
+        actionUrl = new URL(rawAction || location.href, location.href);
+      } catch (error) {
+        return;
+      }
+      if (actionUrl.origin !== location.origin || !/^https?:$/.test(actionUrl.protocol)) {
+        return;
+      }
+      saveScrollSnapshot(actionUrl, captureScrollSnapshot());
+    });
+  }
+
+  function captureScrollSnapshot() {
+    const anchors = [];
+    document.querySelectorAll('[data-anchor-id]').forEach((node) => {
+      const rect = node.getBoundingClientRect();
+      if (rect.width === 0 && rect.height === 0) {
+        return;
+      }
+      if (rect.bottom <= 0 || rect.top >= window.innerHeight) {
+        return;
+      }
+      anchors.push({ id: node.dataset.anchorId, top: Math.round(rect.top) });
+    });
+    anchors.sort((a, b) => a.top - b.top || a.id.localeCompare(b.id));
+
+    return { y: Math.round(window.scrollY), anchors };
+  }
+
+  function saveScrollSnapshot(url, snapshot) {
+    if (!snapshot || url.pathname !== location.pathname) {
+      return;
+    }
+    try {
+      window.sessionStorage.setItem(SCROLL_RESTORE_KEY, JSON.stringify({
+        path: url.pathname + url.search,
+        y: snapshot.y,
+        anchors: snapshot.anchors,
+        at: Date.now(),
+      }));
+    } catch (error) {
+      // Senza sessionStorage la pagina torna in cima, come prima.
+    }
+  }
+
+  function clearScrollSnapshot() {
+    try {
+      window.sessionStorage.removeItem(SCROLL_RESTORE_KEY);
+    } catch (error) {
+      // niente da fare
+    }
+  }
+
+  function restoreScrollSnapshot() {
+    let saved = null;
+    try {
+      const raw = window.sessionStorage.getItem(SCROLL_RESTORE_KEY);
+      if (!raw) {
+        return;
+      }
+      window.sessionStorage.removeItem(SCROLL_RESTORE_KEY);
+      saved = JSON.parse(raw);
+    } catch (error) {
+      return;
+    }
+    if (!saved || !Number.isFinite(saved.at)
+      || Date.now() - saved.at > SCROLL_RESTORE_MAX_AGE_MS) {
+      return;
+    }
+    if (saved.path !== location.pathname + location.search) {
+      return;
+    }
+
+    const byId = new Map();
+    document.querySelectorAll('[data-anchor-id]').forEach((node) => {
+      if (!byId.has(node.dataset.anchorId)) {
+        byId.set(node.dataset.anchorId, node);
+      }
+    });
+
+    const apply = () => {
+      if (Array.isArray(saved.anchors)) {
+        for (const anchor of saved.anchors) {
+          const node = byId.get(anchor.id);
+          if (!node) {
+            continue;
+          }
+          const rect = node.getBoundingClientRect();
+          const target = window.scrollY + rect.top - anchor.top;
+          window.scrollTo(0, Math.max(0, Math.round(target)));
+          return;
+        }
+      }
+      window.scrollTo(0, Math.max(0, Math.round(Number(saved.y) || 0)));
+    };
+
+    if ('scrollRestoration' in window.history) {
+      window.history.scrollRestoration = 'manual';
+    }
+    apply();
+    window.requestAnimationFrame(() => {
+      apply();
+      window.setTimeout(() => {
+        if ('scrollRestoration' in window.history) {
+          window.history.scrollRestoration = 'auto';
+        }
+      }, 300);
+    });
   }
 
   function pigeonHungerBand(hunger) {
@@ -557,42 +732,116 @@
     return data || {};
   }
 
-  // --- Notifiche del browser ----------------------------------------------
+  // --- Notifiche push -----------------------------------------------------
+  // Web Push (service worker + PushManager): le notifiche arrivano anche con
+  // l'app chiusa. Il polling globale resta come fallback per i browser senza
+  // PushManager o per chi non ha ancora sottoscritto questo dispositivo.
+
+  function pushBase64UrlToBytes(value) {
+    const normalized = String(value || '').replace(/-/g, '+').replace(/_/g, '/');
+    const padded = normalized + '='.repeat((4 - normalized.length % 4) % 4);
+    const raw = window.atob(padded);
+    const bytes = new Uint8Array(raw.length);
+    for (let i = 0; i < raw.length; i += 1) {
+      bytes[i] = raw.charCodeAt(i);
+    }
+    return bytes;
+  }
+
+  function pushBytesToBase64Url(buffer) {
+    if (!buffer) {
+      return '';
+    }
+    const bytes = new Uint8Array(buffer);
+    let raw = '';
+    for (let i = 0; i < bytes.length; i += 1) {
+      raw += String.fromCharCode(bytes[i]);
+    }
+    return window.btoa(raw).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  }
+
+  function readPushSync() {
+    try {
+      const raw = window.localStorage.getItem(PUSH_SYNC_KEY);
+      if (!raw) {
+        return null;
+      }
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === 'object' ? parsed : null;
+    } catch (error) {
+      return null;
+    }
+  }
+
+  function writePushSync(endpoint) {
+    try {
+      window.localStorage.setItem(PUSH_SYNC_KEY, JSON.stringify({
+        endpoint,
+        locale: LOCALE,
+        at: Date.now(),
+      }));
+    } catch (error) {
+      // storage non disponibile: si risincronizza al prossimo avvio
+    }
+  }
 
   function initBrowserNotifications() {
     const buttons = Array.from(document.querySelectorAll('[data-enable-notifications]'));
+    const testButtons = Array.from(document.querySelectorAll('[data-test-notifications]'));
     const status = document.querySelector('[data-notify-status]');
     const dot = document.querySelector('[data-notify-state]');
-    if (buttons.length === 0 && !status && !dot) {
+    const feedback = document.querySelector('[data-notify-feedback]');
+    if (buttons.length === 0 && testButtons.length === 0 && !status && !dot) {
       return;
     }
 
-    if (!('Notification' in window)) {
-      if (status) {
-        status.textContent = t('js.notifications_unsupported');
-      }
-      if (dot) {
-        dot.dataset.state = 'off';
-      }
-      buttons.forEach((button) => {
-        button.hidden = true;
-      });
-      return;
-    }
+    const pushMeta = document.querySelector('meta[name="pigeon-push-url"]');
+    const csrfMeta = document.querySelector('meta[name="pigeon-csrf"]');
+    const pushUrl = pushMeta && pushMeta.content ? pushMeta.content : '';
+    const hasNotification = 'Notification' in window;
+    const canPush = hasNotification
+      && 'serviceWorker' in navigator
+      && 'PushManager' in window
+      && pushUrl !== '';
 
-    const render = () => {
+    let busy = false;
+    let subscribed = false;
+    let lastError = '';
+
+    function render() {
       let text = t('js.notifications_pending');
       let state = 'pending';
-      let showButtons = true;
+      let showEnable = true;
+      let showTest = false;
 
-      if (Notification.permission === 'granted') {
-        text = t('js.notifications_active');
-        state = 'on';
-        showButtons = false;
+      if (busy) {
+        text = t('js.notifications_subscribing');
+        showEnable = false;
+      } else if (!hasNotification) {
+        text = t('js.notifications_unsupported');
+        state = 'off';
+        showEnable = false;
       } else if (Notification.permission === 'denied') {
         text = t('js.notifications_blocked');
         state = 'off';
-        showButtons = false;
+        showEnable = false;
+      } else if (Notification.permission === 'granted') {
+        if (!canPush) {
+          text = t('js.notifications_active_fallback');
+          state = 'on';
+          showEnable = false;
+        } else if (subscribed) {
+          text = t('js.notifications_active');
+          state = 'on';
+          showEnable = false;
+          showTest = true;
+        } else if (lastError) {
+          text = t('js.notifications_error', { error: lastError });
+          state = 'off';
+        } else {
+          text = t('js.notifications_pending');
+          state = 'pending';
+        }
       }
 
       if (status) {
@@ -602,25 +851,214 @@
         dot.dataset.state = state;
       }
       buttons.forEach((button) => {
-        button.hidden = !showButtons;
+        button.hidden = !showEnable;
+        button.disabled = busy;
       });
-    };
+      testButtons.forEach((button) => {
+        button.hidden = !showTest;
+        button.disabled = busy;
+      });
+    }
+
+    function getRegistration() {
+      if (!('serviceWorker' in navigator)) {
+        return Promise.resolve(null);
+      }
+      return Promise.race([
+        navigator.serviceWorker.ready,
+        new Promise((resolve) => window.setTimeout(() => resolve(null), 8000)),
+      ]).catch(() => null);
+    }
+
+    async function fetchPushConfig() {
+      if (!pushUrl) {
+        throw new Error(t('js.notifications_unsupported'));
+      }
+      const config = await apiRequest(pushUrl + '?action=config');
+      if (!config || typeof config.vapid_public !== 'string' || config.vapid_public === '') {
+        throw new Error(t('js.notifications_unsupported'));
+      }
+      return config;
+    }
+
+    function getSubscriptionKeys(subscription) {
+      let json = {};
+      try {
+        json = typeof subscription.toJSON === 'function' ? subscription.toJSON() : {};
+      } catch (error) {
+        json = {};
+      }
+      const endpoint = String(subscription.endpoint || (json && json.endpoint) || '');
+      const keys = json && json.keys ? json.keys : {};
+      if (endpoint === '' || !keys.p256dh || !keys.auth) {
+        return null;
+      }
+      return { endpoint, keys: { p256dh: String(keys.p256dh), auth: String(keys.auth) } };
+    }
+
+    async function saveSubscription(config, subscription) {
+      const payload = getSubscriptionKeys(subscription);
+      if (!payload) {
+        throw new Error(t('js.notifications_unsupported'));
+      }
+      const csrf = (csrfMeta && csrfMeta.content) || (config && config.csrf_token) || '';
+      if (csrf === '') {
+        throw new Error(t('js.notifications_unsupported'));
+      }
+      await apiRequest(pushUrl, {
+        body: { action: 'subscribe', subscription: payload, locale: LOCALE },
+        csrf,
+      });
+      writePushSync(payload.endpoint);
+    }
+
+    async function syncSubscription(interactive) {
+      if (!canPush) {
+        return false;
+      }
+      if (Notification.permission !== 'granted') {
+        if (!interactive) {
+          return false;
+        }
+        let permission = Notification.permission;
+        try {
+          permission = await Notification.requestPermission();
+        } catch (error) {
+          permission = Notification.permission;
+        }
+        if (permission !== 'granted') {
+          render();
+          return false;
+        }
+      }
+
+      const reg = await getRegistration();
+      if (!reg || !reg.pushManager) {
+        throw new Error(t('js.notifications_unsupported'));
+      }
+
+      let subscription = await reg.pushManager.getSubscription().catch(() => null);
+      let config = null;
+      let created = false;
+
+      if (interactive) {
+        config = await fetchPushConfig();
+        // Se le chiavi VAPID del server sono cambiate (es. database
+        // ricreato), la vecchia sottoscrizione non riceverebbe più nulla.
+        if (subscription && subscription.options && subscription.options.applicationServerKey) {
+          const currentKey = pushBytesToBase64Url(subscription.options.applicationServerKey);
+          if (currentKey !== config.vapid_public) {
+            await subscription.unsubscribe().catch(() => {});
+            subscription = null;
+          }
+        }
+      }
+
+      if (!subscription) {
+        if (!config) {
+          config = await fetchPushConfig();
+        }
+        const applicationServerKey = pushBase64UrlToBytes(config.vapid_public);
+        subscription = await reg.pushManager.subscribe({
+          userVisibleOnly: true,
+          applicationServerKey,
+        });
+        created = true;
+      }
+
+      const payload = getSubscriptionKeys(subscription);
+      if (!payload) {
+        throw new Error(t('js.notifications_unsupported'));
+      }
+      const info = readPushSync();
+      const needsSync = interactive || created
+        || !info
+        || info.endpoint !== payload.endpoint
+        || info.locale !== LOCALE
+        || !Number.isFinite(Number(info.at))
+        || Date.now() - Number(info.at) > PUSH_SYNC_TTL_MS;
+      if (needsSync) {
+        if (!config) {
+          config = await fetchPushConfig();
+        }
+        await saveSubscription(config, subscription);
+      }
+
+      pushState.registration = reg;
+      pushState.active = true;
+      subscribed = true;
+      lastError = '';
+      return true;
+    }
 
     buttons.forEach((button) => {
       button.addEventListener('click', async () => {
+        if (busy) {
+          return;
+        }
+        busy = true;
+        lastError = '';
+        render();
+        try {
+          if (canPush) {
+            await syncSubscription(true);
+          } else if (hasNotification) {
+            try {
+              await Notification.requestPermission();
+            } catch (error) {
+              // il browser può rifiutare la richiesta senza mostrare un prompt
+            }
+          }
+        } catch (error) {
+          lastError = error && error.message ? error.message : t('js.connection_lost');
+        } finally {
+          busy = false;
+          render();
+          document.dispatchEvent(new CustomEvent('pigeon-notifications-changed'));
+        }
+      });
+    });
+
+    testButtons.forEach((button) => {
+      button.addEventListener('click', async () => {
+        if (busy) {
+          return;
+        }
         button.disabled = true;
         try {
-          await Notification.requestPermission();
+          const csrf = (csrfMeta && csrfMeta.content) || '';
+          const data = await apiRequest(pushUrl, { body: { action: 'test' }, csrf });
+          const sent = Number(data.sent) || 0;
+          if (feedback) {
+            feedback.hidden = false;
+            feedback.textContent = sent > 0
+              ? t('js.notifications_test_sent')
+              : t('js.notifications_test_none');
+          }
         } catch (error) {
-          // il browser può rifiutare la richiesta senza mostrare un prompt
+          if (feedback) {
+            feedback.hidden = false;
+            feedback.textContent = error && error.message
+              ? error.message
+              : t('js.connection_lost');
+          }
+        } finally {
+          button.disabled = false;
         }
-        button.disabled = false;
-        render();
-        document.dispatchEvent(new CustomEvent('pigeon-notifications-changed'));
       });
     });
 
     render();
+
+    if (canPush && hasNotification && Notification.permission === 'granted') {
+      syncSubscription(false)
+        .catch((error) => {
+          subscribed = false;
+          pushState.active = false;
+          lastError = error && error.message ? error.message : t('js.connection_lost');
+        })
+        .finally(render);
+    }
   }
 
   // --- Notifiche globali --------------------------------------------------
@@ -756,7 +1194,7 @@
 
     function schedule() {
       clearTimeout(timer);
-      if (!running) {
+      if (!running || pushState.active) {
         return;
       }
       const delay = document.visibilityState === 'hidden'
@@ -767,6 +1205,11 @@
 
     async function poll() {
       if (polling || !running) {
+        return;
+      }
+      if (pushState.active) {
+        running = false;
+        clearTimeout(timer);
         return;
       }
       if (Notification.permission !== 'granted') {
@@ -805,7 +1248,7 @@
     }
 
     function start() {
-      if (running || Notification.permission !== 'granted') {
+      if (running || pushState.active || Notification.permission !== 'granted') {
         return;
       }
       running = true;
@@ -813,8 +1256,13 @@
       poll();
     }
 
+    function stop() {
+      running = false;
+      clearTimeout(timer);
+    }
+
     function onVisibilityChange() {
-      if (Notification.permission !== 'granted') {
+      if (pushState.active || Notification.permission !== 'granted') {
         return;
       }
       if (!running) {
@@ -826,7 +1274,13 @@
     }
 
     document.addEventListener('visibilitychange', onVisibilityChange);
-    document.addEventListener('pigeon-notifications-changed', start);
+    document.addEventListener('pigeon-notifications-changed', () => {
+      if (pushState.active) {
+        stop();
+        return;
+      }
+      start();
+    });
     start();
   }
 
@@ -1194,6 +1648,7 @@
       if (!sourceAlert) {
         return false;
       }
+      clearScrollSnapshot();
       const imported = document.importNode(sourceAlert, true);
       const currentAlert = document.querySelector('.form-error, .form-notice');
       if (currentAlert) {
@@ -1209,6 +1664,7 @@
     }
 
     function replaceDocumentFromHtml(html) {
+      clearScrollSnapshot();
       const doc = new DOMParser().parseFromString(html, 'text/html');
       if (!doc || !doc.documentElement) {
         window.location.reload();
@@ -1220,6 +1676,7 @@
     }
 
     async function submitForm(form, actionUrl) {
+      const scrollSnapshot = captureScrollSnapshot();
       const method = (form.getAttribute('method') || 'post').toUpperCase();
       const submitButtons = form.querySelectorAll(
         'button[type="submit"], button:not([type]), input[type="submit"]'
@@ -1244,6 +1701,13 @@
         if (contentType.includes('application/json')) {
           const data = await response.json();
           if (data && typeof data.redirect === 'string' && data.redirect !== '') {
+            let redirectUrl;
+            try {
+              redirectUrl = new URL(data.redirect, location.href);
+            } catch (error) {
+              redirectUrl = actionUrl;
+            }
+            saveScrollSnapshot(redirectUrl, scrollSnapshot);
             navigate(data.redirect);
             return;
           }
@@ -1255,6 +1719,7 @@
         }
         replaceDocumentFromHtml(html);
       } catch (error) {
+        saveScrollSnapshot(actionUrl, scrollSnapshot);
         reEnable();
         form.submit();
       }
@@ -1739,6 +2204,47 @@
     }
   }
 
+  // --- Profilo: anteprima avatar -------------------------------------------
+  // Il grande avatar in testa al profilo si aggiorna mentre si scelgono
+  // simbolo e colore, senza aspettare il salvataggio.
+
+  function initAvatarPreview() {
+    const preview = document.querySelector('[data-avatar-preview]');
+    const form = document.querySelector('[data-avatar-form]');
+    if (!preview || !form) {
+      return;
+    }
+
+    const emojiInputs = Array.from(form.querySelectorAll('input[name="avatar_emoji"]'));
+    const colorClasses = Array.from(
+      form.querySelectorAll('input[name="avatar_color"]'),
+      (input) => 'avatar-' + input.value
+    );
+    const artClasses = emojiInputs
+      .map((input) => input.value)
+      .filter((value) => value.startsWith('art-'))
+      .map((value) => 'avatar-art-' + value.slice(4));
+
+    form.addEventListener('change', (event) => {
+      const input = event.target;
+      if (!(input instanceof HTMLInputElement) || !input.checked) {
+        return;
+      }
+      if (input.name === 'avatar_emoji') {
+        preview.classList.remove('avatar-art', ...artClasses);
+        if (input.value.startsWith('art-')) {
+          preview.textContent = '';
+          preview.classList.add('avatar-art', 'avatar-art-' + input.value.slice(4));
+        } else {
+          preview.textContent = input.value;
+        }
+      } else if (input.name === 'avatar_color') {
+        colorClasses.forEach((name) => preview.classList.remove(name));
+        preview.classList.add('avatar-' + input.value);
+      }
+    });
+  }
+
   // --- Invito -------------------------------------------------------------
   // Condivide il link del sito con il testo d'invito: usa il foglio di
   // condivisione nativo dove c'è, altrimenti copia negli appunti.
@@ -1818,9 +2324,11 @@
     const me = root.dataset.me;
     const meEmoji = root.dataset.meEmoji || '🕊️';
     const meColor = root.dataset.meColor || 'amber';
+    const meAvatar = root.dataset.meAvatar || ('avatar avatar-' + meColor);
     const otherUser = root.dataset.with;
     const otherEmoji = root.dataset.otherEmoji || '📜';
     const otherColor = root.dataset.otherColor || 'slate';
+    const otherAvatar = root.dataset.otherAvatar || ('avatar avatar-' + otherColor);
     const csrf = root.dataset.csrf;
     const messagesUrl = root.dataset.messagesUrl;
     const typingUrl = root.dataset.typingUrl || '';
@@ -2388,7 +2896,7 @@
 
       const avatar = isPigeon
         ? buildPigeonArt('log-avatar log-avatar-pigeon')
-        : el('span', 'log-avatar avatar avatar-' + (isMine ? meColor : otherColor),
+        : el('span', 'log-avatar ' + (isMine ? meAvatar : otherAvatar),
             isMine ? meEmoji : otherEmoji);
       avatar.setAttribute('aria-hidden', 'true');
       row.appendChild(avatar);
@@ -4566,6 +5074,10 @@
       const keyboardOpen = keyboardIsOpen();
       const keyboardClosed = keyboardWasOpen && !keyboardOpen;
       keyboardWasOpen = keyboardOpen;
+      // Con la tastiera aperta lo spazio utile crolla: il CSS usa questa
+      // classe (e un fallback su max-height) per nascondere testata e
+      // pannello del piccione e lasciare leggibili i messaggi.
+      document.body.classList.toggle('keyboard-open', keyboardOpen);
 
       const previousHeight = viewportHeight;
       viewportHeight = height;

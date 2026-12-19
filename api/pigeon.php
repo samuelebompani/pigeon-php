@@ -51,7 +51,7 @@ try {
             pigeon_cancel_request($chatId, $meId, $action);
             break;
         case 'feed':
-            pigeon_feed($chatId);
+            pigeon_feed($chatId, $meId);
             break;
         default:
             json_error(400, t('errors.action_unknown'));

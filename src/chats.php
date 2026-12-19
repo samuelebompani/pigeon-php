@@ -1116,8 +1116,12 @@ function first_unread_message_id(int $chatId, int $userId): int
 function list_chats_with_status(int $me): array
 {
     $stmt = db()->prepare(
-        'SELECT u.id, u.username, u.avatar_emoji, u.avatar_color,
+        'SELECT c.id AS chat_id, u.id, u.username, u.avatar_emoji, u.avatar_color,
                 p.status AS pigeon_status,
+                p.name AS pigeon_name,
+                p.personality AS pigeon_personality,
+                p.hunger AS pigeon_hunger,
+                p.hunger_updated_at AS pigeon_hunger_updated_at,
                 (SELECT COUNT(*)
                    FROM messages m
                   WHERE m.chat_id = c.id
@@ -1126,7 +1130,12 @@ function list_chats_with_status(int $me): array
                     AND m.id > COALESCE(r.last_read_message_id, 0)
                     AND (m.user_id IS NULL OR m.user_id <> ?)) AS unread,
                 COALESCE(
-                    (SELECT MAX(m2.created_at) FROM messages m2 WHERE m2.chat_id = c.id),
+                    (SELECT MAX(m2.created_at)
+                       FROM messages m2
+                      WHERE m2.chat_id = c.id
+                        AND m2.user_id IS NOT NULL
+                        AND m2.deleted_at IS NULL
+                        AND m2.expired_at IS NULL),
                     c.created_at
                 ) AS last_activity
            FROM chats c

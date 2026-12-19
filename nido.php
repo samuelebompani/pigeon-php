@@ -41,7 +41,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 set_flash('success', $action === 'decline' ? t('nido.flash_declined') : t('nido.flash_cancelled'));
                 break;
             case 'feed':
-                pigeon_feed($chatId);
+                pigeon_feed($chatId, (int) $me['id']);
                 set_flash('success', t('nido.flash_fed'));
                 break;
             default:

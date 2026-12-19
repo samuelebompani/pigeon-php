@@ -216,3 +216,51 @@ CREATE TABLE IF NOT EXISTS security_events (
   KEY idx_security_event_ip (event, ip, created_at),
   KEY idx_security_event_user (event, username, created_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- Sottoscrizioni Web Push (una per browser/dispositivo dell'utente).
+CREATE TABLE IF NOT EXISTS push_subscriptions (
+  id              INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+  user_id         INT UNSIGNED NOT NULL,
+  endpoint        VARCHAR(512) NOT NULL,
+  endpoint_hash   CHAR(64) NOT NULL,
+  p256dh          VARCHAR(128) NOT NULL,
+  auth            VARCHAR(64) NOT NULL,
+  locale          VARCHAR(5) NOT NULL DEFAULT 'it',
+  user_agent      VARCHAR(255) NOT NULL DEFAULT '',
+  created_at      DATETIME NOT NULL,
+  updated_at      DATETIME NOT NULL,
+  last_success_at DATETIME NULL,
+  failure_count   SMALLINT UNSIGNED NOT NULL DEFAULT 0,
+  UNIQUE KEY uniq_push_endpoint (endpoint_hash),
+  KEY idx_push_user (user_id),
+  CONSTRAINT fk_push_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- Chiavi VAPID generate automaticamente e altre impostazioni del Web Push.
+CREATE TABLE IF NOT EXISTS push_settings (
+  name  VARCHAR(64) NOT NULL PRIMARY KEY,
+  value TEXT NOT NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- Cooldown dei promemoria "piccione affamato" inviati dal cron.
+CREATE TABLE IF NOT EXISTS push_hunger_reminders (
+  chat_id      INT UNSIGNED NOT NULL PRIMARY KEY,
+  last_sent_at DATETIME NOT NULL,
+  CONSTRAINT fk_push_hunger_chat FOREIGN KEY (chat_id) REFERENCES chats(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- Accesso persistente "ricordami" (una riga per browser/dispositivo).
+CREATE TABLE IF NOT EXISTS remember_tokens (
+  id            INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+  user_id       INT UNSIGNED NOT NULL,
+  token_hash    CHAR(64) NOT NULL,
+  session_epoch INT UNSIGNED NOT NULL DEFAULT 0,
+  user_agent    VARCHAR(255) NOT NULL DEFAULT '',
+  ip            VARCHAR(45) NOT NULL DEFAULT '',
+  created_at    DATETIME NOT NULL,
+  last_used_at  DATETIME NOT NULL,
+  expires_at    DATETIME NOT NULL,
+  UNIQUE KEY uniq_remember_token (token_hash),
+  KEY idx_remember_user (user_id, expires_at),
+  CONSTRAINT fk_remember_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

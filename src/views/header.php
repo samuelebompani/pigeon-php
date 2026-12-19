@@ -21,6 +21,8 @@
   <?php $pigeonHeaderUser = current_user(); ?>
   <?php if ($pigeonHeaderUser !== null): ?>
   <meta name="pigeon-notifications-url" content="<?= e(url('api/notifications.php')) ?>">
+  <meta name="pigeon-push-url" content="<?= e(url('api/push.php')) ?>">
+  <meta name="pigeon-csrf" content="<?= e(csrf_token()) ?>">
   <meta name="pigeon-notify-messages" content="<?= (int) ($pigeonHeaderUser['notify_messages'] ?? 1) ?>">
   <meta name="pigeon-notify-pigeon" content="<?= (int) ($pigeonHeaderUser['notify_pigeon'] ?? 1) ?>">
   <?php endif; ?>

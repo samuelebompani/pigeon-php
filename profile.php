@@ -133,7 +133,7 @@ require PIGEON_ROOT . '/src/views/header.php';
 
 <main class="page profile-page" data-profile>
   <section class="profile-head">
-    <span class="<?= e(avatar_class($me)) ?> avatar-big"><?= e(avatar_emoji($me)) ?></span>
+    <span class="<?= e(avatar_class($me)) ?> avatar-big" data-avatar-preview aria-hidden="true"><?= e(avatar_emoji($me)) ?></span>
     <div class="profile-copy">
       <p class="eyebrow"><?= e(t('profile.eyebrow')) ?></p>
       <h1><?= e((string) $me['username']) ?></h1>
@@ -184,17 +184,24 @@ require PIGEON_ROOT . '/src/views/header.php';
 
   <section class="card">
     <h2><?= e(t('profile.avatar')) ?></h2>
-    <form method="post" action="<?= e(url('profile.php')) ?>" class="form">
+    <form method="post" action="<?= e(url('profile.php')) ?>" class="form" data-avatar-form>
       <input type="hidden" name="csrf_token" value="<?= e(csrf_token()) ?>">
       <input type="hidden" name="action" value="avatar">
       <fieldset class="fieldset">
         <legend><?= e(t('profile.symbol')) ?></legend>
         <div class="choice-grid">
-          <?php foreach (avatar_emojis() as $emoji): ?>
+          <?php foreach (avatar_symbols() as $symbol): ?>
             <label class="choice">
-              <input type="radio" name="avatar_emoji" value="<?= e($emoji) ?>"
-                <?= $emoji === avatar_emoji($me) ? 'checked' : '' ?>>
-              <span class="choice-face"><?= e($emoji) ?></span>
+              <input type="radio" name="avatar_emoji" value="<?= e($symbol) ?>"
+                <?= avatar_is_art($symbol) ? 'aria-label="' . e(avatar_symbol_label($symbol)) . '"' : '' ?>
+                <?= $symbol === (string) $me['avatar_emoji'] ? 'checked' : '' ?>>
+              <?php if (avatar_is_art($symbol)): ?>
+                <span class="choice-face choice-face-art" aria-hidden="true">
+                  <img src="<?= e(url(avatar_art()[$symbol])) ?>" alt="" width="34" height="34" decoding="async">
+                </span>
+              <?php else: ?>
+                <span class="choice-face"><?= e($symbol) ?></span>
+              <?php endif; ?>
             </label>
           <?php endforeach; ?>
         </div>
@@ -412,7 +419,11 @@ require PIGEON_ROOT . '/src/views/header.php';
       <button class="btn btn-ghost btn-small" type="button" data-enable-notifications hidden>
         <?= e(t('profile.enable_in_browser')) ?>
       </button>
+      <button class="btn btn-ghost btn-small" type="button" data-test-notifications hidden>
+        <?= e(t('profile.push_test')) ?>
+      </button>
     </p>
+    <p class="muted" data-notify-feedback aria-live="polite" hidden></p>
     <form method="post" action="<?= e(url('profile.php')) ?>" class="form">
       <input type="hidden" name="csrf_token" value="<?= e(csrf_token()) ?>">
       <input type="hidden" name="action" value="notifications">
