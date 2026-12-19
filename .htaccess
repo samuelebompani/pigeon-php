@@ -15,6 +15,9 @@ Options -Indexes
   Header set X-Frame-Options "DENY"
   Header set X-Robots-Tag "noindex, nofollow, noarchive"
   Header unset X-Powered-By
+  <FilesMatch "^sw\.js$">
+    Header set Cache-Control "no-cache, must-revalidate"
+  </FilesMatch>
 </IfModule>
 
 # Forzare HTTPS in produzione: decommentare dopo aver attivato il certificato.

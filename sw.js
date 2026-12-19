@@ -11,7 +11,7 @@
  * (es. /pigeon/).
  */
 
-const VERSION = 'pigeon-v3';
+const VERSION = 'pigeon-v4';
 const CACHE = `pigeon-static-${VERSION}`;
 const OFFLINE_URL = './offline.html';
 const ASSETS_PREFIX = new URL('./assets/', self.location).pathname;
@@ -33,9 +33,14 @@ const PRECACHE = [
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
-    caches.open(CACHE)
-      .then((cache) => cache.addAll(PRECACHE))
-      .then(() => self.skipWaiting())
+    caches.open(CACHE).then((cache) => Promise.all(
+      PRECACHE.map((url) => fetch(new Request(url, { cache: 'reload' })).then((response) => {
+        if (!response.ok) {
+          throw new Error(`Precache fallito: ${url}`);
+        }
+        return cache.put(url, response);
+      }))
+    )).then(() => self.skipWaiting())
   );
 });
 
@@ -60,7 +65,9 @@ function cachePut(request, response) {
 }
 
 function networkFirst(request) {
-  return fetch(request)
+  // no-cache rivalida con il server: dopo un deploy non riusiamo CSS/JS
+  // rimasti nella cache HTTP del browser.
+  return fetch(request, { cache: 'no-cache' })
     .then((response) => {
       cachePut(request, response);
       return response;

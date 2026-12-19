@@ -177,6 +177,20 @@ function url(string $path = ''): string
     return rtrim(BASE_URL, '/') . '/' . ltrim($path, '/');
 }
 
+/**
+ * URL di una risorsa statica con cache-busting basato sulla data di modifica.
+ * Cambiando il file cambia l'URL, così browser e service worker non servono
+ * una versione vecchia di CSS/JS dopo un deploy.
+ */
+function asset_url(string $path): string
+{
+    $path = ltrim($path, '/');
+    $file = PIGEON_ROOT . '/' . $path;
+    $version = is_file($file) ? (string) filemtime($file) : '';
+
+    return url($path) . ($version !== '' ? '?v=' . rawurlencode($version) : '');
+}
+
 function now_utc(): string
 {
     return gmdate('Y-m-d H:i:s');
