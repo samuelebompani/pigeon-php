@@ -152,6 +152,175 @@ function random_pigeon_personality(): string
     return $personalities[random_int(0, count($personalities) - 1)];
 }
 
+// --- Aspetto di Pip (colori, occhi, accessori, cibo) ----------------------
+// Le varianti colore non vengono spedite come file duplicati: `pip-style.js`
+// ricolora a runtime i Lottie base. Qui teniamo solo valori ammessi e le
+// regole di normalizzazione, testabili senza database.
+
+function pigeon_colors(): array
+{
+    return ['grigio', 'bianco', 'nero', 'marrone', 'crema', 'rosa', 'azzurro', 'menta', 'lilla'];
+}
+
+function pigeon_eye_colors(): array
+{
+    return ['arancio', 'giallo', 'verde', 'azzurro', 'blu', 'viola', 'rosa', 'rosso', 'nocciola'];
+}
+
+function pigeon_foods(): array
+{
+    return ['panettone', 'pandoro', 'pane', 'pizza', 'cornetto', 'biscotto', 'mais', 'semi'];
+}
+
+/**
+ * Un solo accessorio per zona, come previsto dal pacchetto Pip.
+ *
+ * @return array<string, list<string>>
+ */
+function pigeon_accessory_zones(): array
+{
+    return [
+        'head' => ['santa_hat', 'baseball_cap', 'beanie', 'crown', 'flower', 'headphones'],
+        'face' => ['glasses', 'sunglasses'],
+        'neck' => ['scarf', 'bow_tie', 'tie', 'pearls'],
+        'feet' => ['shoes', 'skates', 'heels'],
+        'bag' => ['mail_bag', 'purse', 'tote'],
+    ];
+}
+
+function pigeon_accessories(): array
+{
+    $all = [];
+    foreach (pigeon_accessory_zones() as $zone) {
+        $all = array_merge($all, $zone);
+    }
+
+    return $all;
+}
+
+function pigeon_style_defaults(): array
+{
+    return [
+        'color' => 'grigio',
+        'eyes' => null,
+        'food' => 'panettone',
+        'accessories' => [],
+    ];
+}
+
+/**
+ * Normalizza l'aspetto del piccione: valori sconosciuti tornano ai default e
+ * viene tenuto al massimo un accessorio per zona.
+ *
+ * @param array<string, mixed> $input
+ * @return array{color:string, eyes:?string, food:string, accessories:list<string>}
+ */
+function pigeon_normalize_style(array $input): array
+{
+    $defaults = pigeon_style_defaults();
+
+    $color = is_string($input['color'] ?? null) ? $input['color'] : $defaults['color'];
+    if (!in_array($color, pigeon_colors(), true)) {
+        $color = $defaults['color'];
+    }
+
+    $eyes = is_string($input['eyes'] ?? null) ? trim((string) $input['eyes']) : '';
+    if ($eyes === '' || !in_array($eyes, pigeon_eye_colors(), true)) {
+        $eyes = null;
+    }
+
+    $food = is_string($input['food'] ?? null) ? $input['food'] : $defaults['food'];
+    if (!in_array($food, pigeon_foods(), true)) {
+        $food = $defaults['food'];
+    }
+
+    $requested = $input['accessories'] ?? [];
+    if (is_string($requested)) {
+        $requested = array_map('trim', explode(',', $requested));
+    }
+    if (!is_array($requested)) {
+        $requested = [];
+    }
+
+    $accessories = [];
+    foreach (pigeon_accessory_zones() as $zone => $options) {
+        $zoneKey = 'accessory_' . $zone;
+        $value = '';
+        if (array_key_exists($zoneKey, $input)) {
+            $value = is_string($input[$zoneKey]) ? trim((string) $input[$zoneKey]) : '';
+        } else {
+            foreach ($requested as $item) {
+                if (is_string($item) && in_array($item, $options, true)) {
+                    $value = $item;
+                    break;
+                }
+            }
+        }
+        if ($value !== '' && in_array($value, $options, true)) {
+            $accessories[] = $value;
+        }
+    }
+
+    return [
+        'color' => $color,
+        'eyes' => $eyes,
+        'food' => $food,
+        'accessories' => $accessories,
+    ];
+}
+
+/**
+ * Legge l'aspetto da una riga di `pigeons` (anche prima della migrazione
+ * automatica delle colonne: in quel caso valgono i default).
+ *
+ * @param array<string, mixed> $pigeon
+ * @return array{color:string, eyes:?string, food:string, accessories:list<string>}
+ */
+function pigeon_style_from_row(array $pigeon): array
+{
+    return pigeon_normalize_style([
+        'color' => $pigeon['color'] ?? null,
+        'eyes' => $pigeon['eyes'] ?? null,
+        'food' => $pigeon['food'] ?? null,
+        'accessories' => $pigeon['accessories'] ?? null,
+    ]);
+}
+
+/**
+ * Crea le colonne dell'aspetto sui database già installati. `schema.sql`
+ * le contiene già per le installazioni nuove.
+ */
+function pigeon_ensure_schema(): void
+{
+    static $done = false;
+    if ($done) {
+        return;
+    }
+
+    $pdo = db();
+    $columns = [];
+    $stmt = $pdo->query('SHOW COLUMNS FROM pigeons');
+    foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
+        if (isset($row['Field'])) {
+            $columns[(string) $row['Field']] = true;
+        }
+    }
+
+    $definitions = [
+        'color' => "VARCHAR(16) NOT NULL DEFAULT 'grigio'",
+        'eyes' => 'VARCHAR(16) NULL',
+        'food' => "VARCHAR(16) NOT NULL DEFAULT 'panettone'",
+        'accessories' => 'VARCHAR(255) NULL',
+    ];
+    foreach ($definitions as $column => $sql) {
+        if (!isset($columns[$column])) {
+            $pdo->exec('ALTER TABLE pigeons ADD COLUMN `' . $column . '` ' . $sql);
+        }
+    }
+
+    $done = true;
+}
+
 /**
  * Versi per personalità e fascia di fame: niente frasi, solo suoni da piccione.
  */
@@ -298,6 +467,7 @@ function pigeon_payload(?array $pigeon, int $me, int $now): ?array
         'name' => $pigeon['name'] !== null ? (string) $pigeon['name'] : null,
         'personality' => $pigeon['personality'] !== null ? (string) $pigeon['personality'] : null,
         'hunger' => current_hunger($pigeon, $now),
+        'style' => pigeon_style_from_row($pigeon),
     ];
 }
 
@@ -521,6 +691,47 @@ function pigeon_cancel_request(int $chatId, int $me, string $action): void
         }
         throw $e;
     }
+}
+
+/**
+ * Aggiorna l'aspetto del piccione attivo della chat.
+ *
+ * @param array<string, mixed> $input
+ */
+function pigeon_update_style(int $chatId, array $input): array
+{
+    $style = pigeon_normalize_style($input);
+    pigeon_ensure_schema();
+
+    $pdo = db();
+    $pdo->beginTransaction();
+
+    try {
+        $pigeon = pigeon_lock($pdo, $chatId);
+        if ($pigeon === null || $pigeon['status'] !== 'active') {
+            throw new ConflictException(t('pigeon.conflict_no_active_style'));
+        }
+
+        $stmt = $pdo->prepare(
+            'UPDATE pigeons SET color = ?, eyes = ?, food = ?, accessories = ? WHERE id = ?'
+        );
+        $stmt->execute([
+            $style['color'],
+            $style['eyes'],
+            $style['food'],
+            $style['accessories'] === [] ? null : implode(',', $style['accessories']),
+            (int) $pigeon['id'],
+        ]);
+
+        $pdo->commit();
+    } catch (Throwable $e) {
+        if ($pdo->inTransaction()) {
+            $pdo->rollBack();
+        }
+        throw $e;
+    }
+
+    return get_pigeon($chatId) ?? throw new RuntimeException(t('pigeon.runtime_not_found_style'));
 }
 
 function pigeon_feed(int $chatId, ?int $actorId = null): array

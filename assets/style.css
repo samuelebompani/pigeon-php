@@ -5832,3 +5832,53 @@ body.chat-page.keyboard-open .install-prompt {
     transition: none;
   }
 }
+
+/* --- Aspetto di Pip: piumaggio, occhi, accessori e cibo ---------------- */
+
+.pigeon-style-card {
+  margin-top: 1.1rem;
+}
+
+.pigeon-style-form {
+  gap: 1rem;
+}
+
+.pigeon-style-form .choice-face {
+  width: 2.6rem;
+  height: 2.6rem;
+  font-size: 1.05rem;
+}
+
+.pigeon-style-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(10.5rem, 1fr));
+  gap: 0.8rem;
+}
+
+.pigeon-style-grid .field {
+  min-width: 0;
+}
+
+.pigeon-style-grid .field select {
+  padding: 0.55rem 0.75rem;
+}
+
+.pip-color-grigio { --avatar-bg: #7f8aa8; --avatar-ring: #5f6a82; }
+.pip-color-bianco { --avatar-bg: #f1f2f7; --avatar-ring: #b9bfd1; }
+.pip-color-nero { --avatar-bg: #3b3e50; --avatar-ring: #1d1f2b; }
+.pip-color-marrone { --avatar-bg: #94644e; --avatar-ring: #6d4636; }
+.pip-color-crema { --avatar-bg: #d8bc94; --avatar-ring: #a38664; }
+.pip-color-rosa { --avatar-bg: #e693af; --avatar-ring: #b66886; }
+.pip-color-azzurro { --avatar-bg: #77adda; --avatar-ring: #4d7ca6; }
+.pip-color-menta { --avatar-bg: #7ac0a0; --avatar-ring: #4d8f74; }
+.pip-color-lilla { --avatar-bg: #9f89cf; --avatar-ring: #6f5aa3; }
+
+.pip-eye-arancio { --avatar-bg: #ee9c3c; --avatar-ring: rgba(0, 0, 0, 0.18); }
+.pip-eye-giallo { --avatar-bg: #ffd02e; --avatar-ring: rgba(0, 0, 0, 0.18); }
+.pip-eye-verde { --avatar-bg: #3fbf6b; --avatar-ring: rgba(0, 0, 0, 0.18); }
+.pip-eye-azzurro { --avatar-bg: #35a7f0; --avatar-ring: rgba(0, 0, 0, 0.18); }
+.pip-eye-blu { --avatar-bg: #3b5bdb; --avatar-ring: rgba(0, 0, 0, 0.18); }
+.pip-eye-viola { --avatar-bg: #9b5de5; --avatar-ring: rgba(0, 0, 0, 0.18); }
+.pip-eye-rosa { --avatar-bg: #f0609e; --avatar-ring: rgba(0, 0, 0, 0.18); }
+.pip-eye-rosso { --avatar-bg: #e03e3e; --avatar-ring: rgba(0, 0, 0, 0.18); }
+.pip-eye-nocciola { --avatar-bg: #a5663a; --avatar-ring: rgba(0, 0, 0, 0.18); }

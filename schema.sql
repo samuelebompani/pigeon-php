@@ -151,6 +151,10 @@ CREATE TABLE IF NOT EXISTS pigeons (
   requested_by      INT UNSIGNED NOT NULL,
   name              VARCHAR(30) NULL,                 -- assegnato all'accettazione
   personality       ENUM('grumpy','affectionate','chaotic','lazy','dramatic') NULL,
+  color             VARCHAR(16) NOT NULL DEFAULT 'grigio',
+  eyes              VARCHAR(16) NULL,
+  food              VARCHAR(16) NOT NULL DEFAULT 'panettone',
+  accessories       VARCHAR(255) NULL,                -- es. santa_hat,sunglasses,scarf
   hunger            TINYINT UNSIGNED NOT NULL DEFAULT 30,  -- valore salvato a hunger_updated_at
   hunger_updated_at DATETIME NOT NULL,
   last_spoke_at     DATETIME NULL,

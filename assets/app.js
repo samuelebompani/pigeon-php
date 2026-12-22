@@ -45,6 +45,7 @@
   };
 
   const lottieStages = new WeakMap();
+  const pigeonLottieJsonCache = new Map();
   const reduceMotionQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
   const FLIGHT_ABORT = Symbol('flight-abort');
   const pushState = { active: false, registration: null };
@@ -303,14 +304,107 @@
 
   function lottieAnimationSrc(host, animation) {
     const base = host.dataset.lottieBase || '';
+    const version = host.dataset.lottieVersion || '';
+    const suffix = version !== '' ? '?v=' + encodeURIComponent(version) : '';
     if (base !== '') {
-      return base + 'pip-' + animation + '.json';
+      return base + 'pip-' + animation + '.json' + suffix;
     }
     const current = host.dataset.lottieSrc || '';
     if (current !== '') {
-      return current.replace(/[^/]+$/, 'pip-' + animation + '.json');
+      return current.replace(/[^/]+$/, 'pip-' + animation + '.json') + suffix;
     }
     return '';
+  }
+
+  // --- Aspetto di Pip -----------------------------------------------------
+  // I JSON Lottie restano quelli base (senza le 77 MB di varianti colore):
+  // `pipStyle` li ricolora e mostra solo accessori e cibo scelti.
+
+  function pigeonLookFromData(style) {
+    const data = style && typeof style === 'object' ? style : {};
+    const accessories = Array.isArray(data.accessories)
+      ? data.accessories.filter((item) => typeof item === 'string' && item !== '')
+      : [];
+    return {
+      color: typeof data.color === 'string' && data.color ? data.color : 'grigio',
+      eyes: typeof data.eyes === 'string' ? data.eyes : '',
+      food: typeof data.food === 'string' && data.food ? data.food : 'panettone',
+      accessories,
+    };
+  }
+
+  function setPigeonLook(host, style) {
+    if (!host) {
+      return;
+    }
+    const look = pigeonLookFromData(style);
+    host.dataset.pigeonColor = look.color;
+    host.dataset.pigeonFood = look.food;
+    if (look.eyes) {
+      host.dataset.pigeonEyes = look.eyes;
+    } else {
+      delete host.dataset.pigeonEyes;
+    }
+    host.dataset.pigeonAccessories = look.accessories.join(',');
+  }
+
+  function readPigeonLook(host) {
+    if (!host) {
+      return pigeonLookFromData(null);
+    }
+    const rawAccessories = host.dataset.pigeonAccessories || '';
+    const accessories = rawAccessories === ''
+      ? []
+      : rawAccessories.split(',').map((item) => item.trim()).filter(Boolean);
+    return {
+      color: host.dataset.pigeonColor || 'grigio',
+      eyes: host.dataset.pigeonEyes || '',
+      food: host.dataset.pigeonFood || 'panettone',
+      accessories,
+    };
+  }
+
+  function fetchPigeonLottieJson(url) {
+    if (!pigeonLottieJsonCache.has(url)) {
+      const request = window.fetch(url, { credentials: 'same-origin' })
+        .then((response) => {
+          if (!response.ok) {
+            throw new Error('Lottie HTTP ' + response.status);
+          }
+          return response.json();
+        });
+      request.catch(() => {
+        pigeonLottieJsonCache.delete(url);
+      });
+      pigeonLottieJsonCache.set(url, request);
+    }
+    return pigeonLottieJsonCache.get(url);
+  }
+
+  function stylePigeonLottieData(url, host, json) {
+    const look = readPigeonLook(host);
+    if (typeof window.pipStyle !== 'function') {
+      return json;
+    }
+    let accessories = look.accessories.slice();
+    if (url.indexOf('pip-skate.json') !== -1) {
+      // Nell'animazione dei pattini devono esserci i pattini, anche se il
+      // piccione di solito porta scarpe, tacchi o niente.
+      accessories = accessories.filter((item) => (
+        item !== 'shoes' && item !== 'skates' && item !== 'heels'
+      ));
+      accessories.push('skates');
+    }
+    try {
+      return window.pipStyle(json, {
+        color: look.color,
+        eyes: look.eyes || undefined,
+        food: look.food,
+        accessories,
+      });
+    } catch (error) {
+      return json;
+    }
   }
 
   function pigeonLottieHost(stage) {
@@ -342,18 +436,27 @@
     return stage;
   }
 
-  function applyLottieLayerOptions(layer, options = {}) {
+  function syncLottieLayerOptions(layer) {
     const animation = layer && layer.animation;
     if (!animation) {
       return;
     }
-    if (options.loop !== undefined && 'loop' in animation) {
+    const options = layer.options || {};
+    if ('loop' in animation) {
       animation.loop = options.loop !== false;
     }
     if (Number.isFinite(options.speed) && options.speed > 0
       && typeof animation.setSpeed === 'function') {
       animation.setSpeed(options.speed);
     }
+  }
+
+  function applyLottieLayerOptions(layer, options = {}) {
+    if (!layer) {
+      return;
+    }
+    layer.options = Object.assign({}, layer.options || {}, options);
+    syncLottieLayerOptions(layer);
   }
 
   function ensurePigeonLottieLayer(host, animationName, options = {}) {
@@ -363,6 +466,10 @@
 
     const stage = getLottieStage(host);
     let layer = stage.layers.get(animationName);
+    if (layer && layer.failed) {
+      stage.layers.delete(animationName);
+      layer = null;
+    }
     if (layer) {
       applyLottieLayerOptions(layer, options);
       return layer;
@@ -385,42 +492,18 @@
       return null;
     }
 
-    let animation = null;
-    try {
-      animation = window.lottie.loadAnimation({
-        container,
-        renderer: 'svg',
-        loop: options.loop !== false,
-        autoplay: false,
-        path: source,
-        rendererSettings: {
-          preserveAspectRatio: 'xMidYMid meet',
-          progressiveLoad: true,
-        },
-      });
-    } catch (error) {
-      return null;
-    }
-
     layer = {
       name: animationName,
       container,
-      animation,
+      animation: null,
       ready: false,
+      failed: false,
+      options: {},
+      promise: null,
     };
     stage.layers.set(animationName, layer);
     applyLottieLayerOptions(layer, options);
 
-    const markReady = () => {
-      layer.ready = true;
-      host.classList.add('is-lottie-ready');
-      // Segnala che l'animazione ha cambiato ingombro: la chat in fondo
-      // può riallineare lo scroll (vedi pin dopo il caricamento iniziale).
-      host.dispatchEvent(new CustomEvent('pigeon-lottie-ready', { bubbles: true }));
-      if (stage.pending === animationName) {
-        activatePigeonLottieLayer(stage, animationName);
-      }
-    };
     const markFailed = () => {
       const anyReady = Array.from(stage.layers.values()).some((item) => item.ready);
       if (!anyReady) {
@@ -428,11 +511,53 @@
       }
     };
 
-    animation.addEventListener('DOMLoaded', markReady);
-    animation.addEventListener('data_failed', markFailed);
-    if (animation.isLoaded) {
-      markReady();
-    }
+    layer.promise = fetchPigeonLottieJson(source)
+      .then((json) => {
+        const data = stylePigeonLottieData(source, host, json);
+        const animation = window.lottie.loadAnimation({
+          container,
+          renderer: 'svg',
+          loop: layer.options.loop !== false,
+          autoplay: false,
+          animationData: data,
+          rendererSettings: {
+            preserveAspectRatio: 'xMidYMid meet',
+            progressiveLoad: true,
+          },
+        });
+        layer.animation = animation;
+        syncLottieLayerOptions(layer);
+
+        const markReady = () => {
+          if (layer.ready) {
+            return;
+          }
+          layer.ready = true;
+          host.classList.add('is-lottie-ready');
+          // Segnala che l'animazione ha cambiato ingombro: la chat in fondo
+          // può riallineare lo scroll (vedi pin dopo il caricamento iniziale).
+          host.dispatchEvent(new CustomEvent('pigeon-lottie-ready', { bubbles: true }));
+          if (stage.pending === animationName) {
+            activatePigeonLottieLayer(stage, animationName);
+          }
+        };
+
+        animation.addEventListener('DOMLoaded', markReady);
+        animation.addEventListener('data_failed', markFailed);
+        if (animation.isLoaded) {
+          markReady();
+        }
+        return animation;
+      })
+      .catch((error) => {
+        layer.failed = true;
+        markFailed();
+        if (!layer.ready && stage.layers.get(animationName) === layer) {
+          stage.layers.delete(animationName);
+        }
+        throw error;
+      });
+    layer.promise.catch(() => {});
     return layer;
   }
 
@@ -555,10 +680,10 @@
   }
 
   /**
-   * `pip-turn` è un giro completo di 360°: la prima metà (frame 0 → 96) porta
-   * il piccione dal profilo destro a quello sinistro. La riproduciamo una sola
-   * volta, specchiata se il piccione sta già guardando a sinistra, così da
-   * ottenere un vero cambio di direzione visibile.
+   * `pip-turn` è un giro completo: la prima metà porta il piccione dal profilo
+   * destro a quello sinistro. La riproduciamo una sola volta, specchiata se il
+   * piccione sta già guardando a sinistra, così da ottenere un vero cambio di
+   * direzione visibile.
    */
   function playPigeonTurnOnce(stage, options = {}) {
     return new Promise((resolve) => {
@@ -575,17 +700,20 @@
       const speed = Number.isFinite(options.speed) && options.speed > 0
         ? options.speed
         : 2.4;
-      const animation = setPigeonLottieAnimation(stage, 'turn', {
+      setPigeonLottieAnimation(stage, 'turn', {
         loop: false,
         autoplay: false,
         speed,
       });
-      if (!animation) {
+      const lottieStage = getLottieStage(host);
+      const layer = lottieStage.layers.get('turn');
+      if (!layer) {
         resolve(false);
         return;
       }
 
-      const endFrame = 96;
+      let animation = layer.animation;
+      let endFrame = 96;
       let settled = false;
       let loadTimer = null;
       let playTimer = null;
@@ -597,11 +725,13 @@
         settled = true;
         window.clearTimeout(loadTimer);
         window.clearTimeout(playTimer);
-        animation.removeEventListener('enterFrame', onFrame);
-        animation.removeEventListener('complete', onComplete);
-        animation.removeEventListener('data_failed', onFailed);
-        animation.removeEventListener('DOMLoaded', start);
-        if (played) {
+        if (animation) {
+          animation.removeEventListener('enterFrame', onFrame);
+          animation.removeEventListener('complete', onComplete);
+          animation.removeEventListener('data_failed', onFailed);
+          animation.removeEventListener('DOMLoaded', start);
+        }
+        if (played && animation) {
           try {
             animation.pause();
           } catch (error) {
@@ -612,7 +742,7 @@
       };
 
       const onFrame = () => {
-        if (animation.currentFrame >= endFrame - 0.5) {
+        if (animation && animation.currentFrame >= endFrame - 0.5) {
           finish(true);
         }
       };
@@ -620,7 +750,7 @@
       const onFailed = () => finish(false);
 
       const start = () => {
-        if (settled) {
+        if (settled || !animation) {
           return;
         }
         window.clearTimeout(loadTimer);
@@ -628,6 +758,8 @@
           finish(false);
           return;
         }
+        const totalFrames = Number(animation.totalFrames) || 192;
+        endFrame = Math.max(1, Math.round(totalFrames * 0.5));
         try {
           animation.goToAndStop(0, true);
           animation.playSegments([0, endFrame], true);
@@ -637,18 +769,32 @@
         }
         playTimer = window.setTimeout(
           () => finish(true),
-          Math.round(1600 / speed) + 500
+          Math.round((endFrame / 60) * 1000 / speed) + 600
         );
       };
 
-      animation.addEventListener('enterFrame', onFrame);
-      animation.addEventListener('complete', onComplete);
-      animation.addEventListener('data_failed', onFailed);
-      loadTimer = window.setTimeout(() => finish(false), 1600);
-      if (animation.isLoaded) {
-        start();
+      const bind = (loadedAnimation) => {
+        if (settled) {
+          return;
+        }
+        animation = loadedAnimation;
+        window.clearTimeout(loadTimer);
+        loadTimer = window.setTimeout(() => finish(false), 1600);
+        animation.addEventListener('enterFrame', onFrame);
+        animation.addEventListener('complete', onComplete);
+        animation.addEventListener('data_failed', onFailed);
+        if (animation.isLoaded) {
+          start();
+        } else {
+          animation.addEventListener('DOMLoaded', start, { once: true });
+        }
+      };
+
+      if (animation) {
+        bind(animation);
       } else {
-        animation.addEventListener('DOMLoaded', start, { once: true });
+        loadTimer = window.setTimeout(() => finish(false), 4000);
+        layer.promise.then(bind, () => finish(false));
       }
     });
   }
@@ -676,6 +822,7 @@
     const art = source.cloneNode(true);
     art.dataset.lottieAnimation = animationName;
     art.dataset.lottieSrc = lottieAnimationSrc(art, animationName);
+    setPigeonLook(art, options.style || options.look || null);
     wrapper.appendChild(art);
     initPigeonLottie(art);
     return wrapper;
@@ -2027,9 +2174,8 @@
 
     const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
     const lottieHost = bird.querySelector('[data-pigeon-lottie]');
-    const idleAnimation = lottieHost
-      ? (lottieHost.dataset.lottieAnimation || 'idle')
-      : 'idle';
+    const idleAnimation = bird.dataset.pigeonIdle
+      || (lottieHost ? (lottieHost.dataset.lottieAnimation || 'idle') : 'idle');
     initPigeonLottie(lottieHost);
 
     let flying = false;
@@ -2367,7 +2513,10 @@
     const pinnedRemove = root.querySelector('[data-pinned-remove]');
     const stickerToggle = root.querySelector('[data-toggle-stickers]');
     const stickerPicker = root.querySelector('[data-sticker-picker]');
-    const stickerNames = ['idle', 'fly', 'peck', 'coo', 'turn', 'walk'];
+    const stickerNames = [
+      'idle', 'fly', 'peck', 'coo', 'turn', 'walk',
+      'hop', 'sleep', 'happy', 'dance', 'read', 'sad', 'skate', 'eat', 'flies-around',
+    ];
     let stickerPickerBuilt = false;
     const defaultSubmitLabel = submitBtn.textContent;
     const REACTION_EMOJIS = ['❤️', '😂', '😮', '😢', '👍', '🐦'];
@@ -2405,6 +2554,7 @@
     let unread = 0;
     let initialLoadDone = false;
     let lastPigeonData = null;
+    let lastStickerStyleSignature = JSON.stringify(null);
     let flightPigeon = null;
     let flightPigeonKey = '';
     let flying = false;
@@ -2547,6 +2697,7 @@
         if (lastId === 0 && Number(data.first_unread_id) > 0) {
           firstUnreadId = Number(data.first_unread_id);
         }
+        renderPigeon(data.pigeon);
         appendMessages(incoming);
         focusUsed = true;
         if (Array.isArray(data.changes)) {
@@ -2555,7 +2706,6 @@
         updateReceipts(data.receipts);
         setPartnerTyping(data.typing === true);
         renderPinned(data.pinned === undefined ? null : data.pinned);
-        renderPigeon(data.pigeon);
         backoff = 0;
         if (!hidden) {
           unread = 0;
@@ -2689,6 +2839,10 @@
         return t('js.sticker_label', { name: stickerLabel(message.sticker) });
       }
       return plainMessageText(message.content);
+    }
+
+    function currentPigeonStyle() {
+      return lastPigeonData && lastPigeonData.style ? lastPigeonData.style : null;
     }
 
     function messageAuthorName(message) {
@@ -2944,6 +3098,7 @@
         const art = buildPigeonLottie('log-sticker-art', message.sticker, {
           loop: true,
           autoplay: true,
+          style: currentPigeonStyle(),
         });
         art.setAttribute('aria-hidden', 'true');
         stickerWrap.appendChild(art);
@@ -3172,20 +3327,51 @@
       if (stickerPickerBuilt || !stickerPicker) {
         return;
       }
+
+      // Le animazioni nuove sono più pesanti: carichiamo solo quelle visibili
+      // nella griglia dello sticker picker, il resto quando si scorre.
+      const loadStickerArt = (placeholder, name) => {
+        const art = buildPigeonLottie('sticker-option-art', name, {
+          loop: true,
+          autoplay: true,
+          style: currentPigeonStyle(),
+        });
+        art.setAttribute('aria-hidden', 'true');
+        placeholder.replaceWith(art);
+      };
+      let stickerObserver = null;
+      if ('IntersectionObserver' in window) {
+        stickerObserver = new IntersectionObserver((entries) => {
+          entries.forEach((entry) => {
+            if (!entry.isIntersecting) {
+              return;
+            }
+            stickerObserver.unobserve(entry.target);
+            const placeholder = entry.target.querySelector('.sticker-option-art');
+            if (placeholder) {
+              loadStickerArt(placeholder, entry.target.dataset.stickerName);
+            }
+          });
+        }, { root: stickerPicker, rootMargin: '80px' });
+      }
+
       stickerNames.forEach((name) => {
         const button = el('button', 'sticker-option');
         button.type = 'button';
         button.dataset.stickerName = name;
         const label = stickerNameLabel(name);
         button.setAttribute('aria-label', t('js.send_sticker', { name: label }));
-        const art = buildPigeonLottie('sticker-option-art', name, {
-          loop: true,
-          autoplay: true,
-        });
-        art.setAttribute('aria-hidden', 'true');
-        button.appendChild(art);
+        button.appendChild(el('span', 'sticker-option-art'));
         button.appendChild(el('span', 'sticker-option-label', label));
         stickerPicker.appendChild(button);
+        if (stickerObserver) {
+          stickerObserver.observe(button);
+        } else {
+          const placeholder = button.querySelector('.sticker-option-art');
+          if (placeholder) {
+            loadStickerArt(placeholder, name);
+          }
+        }
       });
       stickerPickerBuilt = true;
     }
@@ -4256,30 +4442,56 @@
     function groundActionWeights(player) {
       const hunger = Math.max(0, Math.min(100, Number(player && player.hunger) || 0));
       const personality = player && player.personality;
-      const weights = { peck: 30, walk: 28, idle: 20, coo: 22 };
+      const weights = {
+        peck: 27, walk: 25, idle: 17, coo: 19,
+        happy: 6, hop: 6, read: 5, sleep: 4,
+        dance: 3, eat: 3, sad: 2, skate: 1,
+      };
 
       if (hunger >= 80) {
-        weights.peck += 26;
+        weights.peck += 24;
+        weights.sad += 8;
+        weights.eat += 3;
         weights.idle -= 6;
       } else if (hunger >= 40) {
         weights.peck += 10;
+        weights.eat += 2;
+      }
+
+      const accessories = player && player.style && Array.isArray(player.style.accessories)
+        ? player.style.accessories
+        : [];
+      if (accessories.includes('skates')) {
+        weights.skate += 18;
       }
 
       if (personality === 'grumpy') {
         weights.peck += 12;
         weights.coo -= 6;
+        weights.happy -= 3;
+        weights.sad += 3;
       } else if (personality === 'affectionate') {
         weights.coo += 14;
         weights.peck -= 4;
+        weights.happy += 8;
+        weights.hop += 4;
       } else if (personality === 'chaotic') {
         weights.walk += 14;
         weights.idle -= 6;
+        weights.dance += 9;
+        weights.hop += 5;
+        weights.sleep -= 3;
       } else if (personality === 'lazy') {
         weights.idle += 16;
         weights.walk -= 6;
+        weights.sleep += 10;
+        weights.read += 4;
+        weights.hop -= 2;
       } else if (personality === 'dramatic') {
         weights.coo += 12;
         weights.peck -= 2;
+        weights.sad += 5;
+        weights.happy += 4;
       }
 
       return weights;
@@ -4324,6 +4536,23 @@
       } else if (action === 'coo') {
         setChatBirdAnimation(bird, 'coo', { speed: 1 });
         const ok = await sleepFlight(flight, randomBetween(2300, 3200));
+        if (!ok) {
+          throw FLIGHT_ABORT;
+        }
+      } else if (['happy', 'hop', 'read', 'sleep', 'dance', 'sad', 'skate', 'eat'].includes(action)) {
+        const timings = {
+          happy: [2000, 3000, 1],
+          hop: [1700, 2600, 1.1],
+          read: [2700, 3900, 1],
+          sleep: [2800, 4200, 1],
+          dance: [2200, 3400, 1],
+          sad: [2300, 3300, 1],
+          skate: [1900, 3000, 1],
+          eat: [2500, 3600, 1],
+        };
+        const timing = timings[action];
+        setChatBirdAnimation(bird, action, { speed: timing[2] });
+        const ok = await sleepFlight(flight, randomBetween(timing[0], timing[1]));
         if (!ok) {
           throw FLIGHT_ABORT;
         }
@@ -4539,7 +4768,9 @@
 
     function flightKey(pigeon) {
       const hunger = Math.max(0, Math.min(100, Number(pigeon.hunger) || 0));
-      return String(pigeon.personality || '') + ':' + pigeonHungerBand(hunger);
+      const style = pigeon && pigeon.style ? pigeon.style : null;
+      return String(pigeon.personality || '') + ':' + pigeonHungerBand(hunger)
+        + ':' + JSON.stringify(style);
     }
 
     function syncFlightPigeon(pigeon) {
@@ -4573,6 +4804,7 @@
       const bird = buildPigeonLottie('chat-flight-bird', 'idle', {
         personality: pigeon.personality,
         hunger,
+        style: pigeon.style || null,
       });
       bird.setAttribute('aria-hidden', 'true');
       flightLayer.replaceChildren(bird);
@@ -4764,6 +4996,47 @@
       }, nextFlightDelay());
     }
 
+    function refreshPigeonStickerLooks() {
+      const style = currentPigeonStyle();
+      const signature = JSON.stringify(style);
+      if (signature === lastStickerStyleSignature) {
+        return;
+      }
+      lastStickerStyleSignature = signature;
+
+      messagesEl.querySelectorAll('.log-sticker-art').forEach((art) => {
+        const host = art.querySelector('[data-pigeon-lottie]');
+        if (!host) {
+          return;
+        }
+        const replacement = buildPigeonLottie(
+          'log-sticker-art',
+          host.dataset.lottieAnimation || 'idle',
+          { style }
+        );
+        replacement.setAttribute('aria-hidden', 'true');
+        art.replaceWith(replacement);
+      });
+
+      if (stickerPicker) {
+        stickerPicker.querySelectorAll('.sticker-option-art').forEach((art) => {
+          const host = art.matches('[data-pigeon-lottie]')
+            ? art
+            : (art.querySelector ? art.querySelector('[data-pigeon-lottie]') : null);
+          if (!host) {
+            return;
+          }
+          const replacement = buildPigeonLottie(
+            'sticker-option-art',
+            host.dataset.lottieAnimation || 'idle',
+            { style }
+          );
+          replacement.setAttribute('aria-hidden', 'true');
+          art.replaceWith(replacement);
+        });
+      }
+    }
+
     function renderPigeon(pigeon) {
       const signature = JSON.stringify(pigeon);
       if (signature === lastPigeonSignature) {
@@ -4771,6 +5044,7 @@
       }
       lastPigeonSignature = signature;
       syncFlightPigeon(pigeon);
+      refreshPigeonStickerLooks();
       panelEl.replaceChildren();
 
       if (pigeon && pigeon.status === 'active' && pigeon.name) {

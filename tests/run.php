@@ -7,6 +7,7 @@ declare(strict_types=1);
  */
 
 require_once __DIR__ . '/../src/pigeon.php';
+require_once __DIR__ . '/../src/pigeon_art.php';
 require_once __DIR__ . '/../src/auth.php';
 require_once __DIR__ . '/../src/totp.php';
 require_once __DIR__ . '/../src/i18n.php';
@@ -147,6 +148,99 @@ check('le frasi scelte appartengono alla banca corretta', $picksOk);
 
 check('nomi dei piccioni unici', count(array_unique(pigeon_names())) === count(pigeon_names()));
 check('almeno 20 nomi disponibili', count(pigeon_names()) >= 20);
+
+// --- Aspetto di Pip: colori, occhi, accessori, cibo ------------------------
+
+$styleDefaults = pigeon_style_defaults();
+check('aspetto di default: grigio, occhi del piumaggio, panettone, nessun accessorio',
+    $styleDefaults['color'] === 'grigio'
+    && $styleDefaults['eyes'] === null
+    && $styleDefaults['food'] === 'panettone'
+    && $styleDefaults['accessories'] === []);
+
+$styleNormalized = pigeon_normalize_style([
+    'color' => 'menta',
+    'eyes' => 'viola',
+    'food' => 'pandoro',
+    'accessories' => ['beanie', 'glasses', 'crown', 'santa_hat', 'bogus'],
+]);
+check('normalizzazione: un solo accessorio per zona e valori validi',
+    $styleNormalized['color'] === 'menta'
+    && $styleNormalized['eyes'] === 'viola'
+    && $styleNormalized['food'] === 'pandoro'
+    && $styleNormalized['accessories'] === ['beanie', 'glasses']);
+
+$styleByZone = pigeon_normalize_style([
+    'color' => 'sconosciuto',
+    'eyes' => 'inventato',
+    'food' => 'pietra',
+    'accessory_head' => 'flower',
+    'accessory_face' => '',
+    'accessory_neck' => 'scarf',
+    'accessory_feet' => 'skates',
+    'accessory_bag' => 'tote',
+]);
+check('normalizzazione: campi per zona e fallback sui valori non validi',
+    $styleByZone['color'] === 'grigio'
+    && $styleByZone['eyes'] === null
+    && $styleByZone['food'] === 'panettone'
+    && $styleByZone['accessories'] === ['flower', 'scarf', 'skates', 'tote']);
+
+$styleFromString = pigeon_normalize_style(['accessories' => 'tie,headphones,purse']);
+$styleExplicitEmpty = pigeon_normalize_style([
+    'accessories' => 'crown',
+    'accessory_head' => '',
+]);
+check('accessori da stringa separata da virgole', $styleFromString['accessories'] === ['headphones', 'tie', 'purse']);
+check('zona vuota esplicita rimuove l\'accessorio', $styleExplicitEmpty['accessories'] === []);
+
+$legacyStyle = pigeon_style_from_row(['color' => null, 'eyes' => null, 'food' => null, 'accessories' => null]);
+check('riga DB senza colonne look usa i default', $legacyStyle === $styleDefaults);
+$savedStyle = pigeon_style_from_row([
+    'color' => 'lilla', 'eyes' => 'rossa', 'food' => 'semi', 'accessories' => 'santa_hat,nocciola',
+]);
+check('riga DB con look valido viene riletta', $savedStyle['color'] === 'lilla'
+    && $savedStyle['eyes'] === null
+    && $savedStyle['food'] === 'semi'
+    && $savedStyle['accessories'] === ['santa_hat']);
+
+$animations = pigeon_lottie_animations();
+$animationsOk = true;
+foreach ($animations as $animation) {
+    if (!is_file(__DIR__ . '/../assets/lottie/pip-' . $animation . '.json')) {
+        $animationsOk = false;
+    }
+}
+check('tutte le 15 animazioni Pip sono presenti', count($animations) === 15 && $animationsOk);
+
+$styleKeysOk = true;
+$styleKeySuffixes = array_merge(
+    array_map(static fn (string $color): string => 'pip.color_' . $color, pigeon_colors()),
+    array_map(static fn (string $eye): string => 'pip.eye_' . $eye, pigeon_eye_colors()),
+    array_map(static fn (string $food): string => 'pip.food_' . $food, pigeon_foods()),
+    array_map(static fn (string $accessory): string => 'pip.acc_' . $accessory, pigeon_accessories()),
+    array_map(static fn (string $zone): string => 'nido.style_zone_' . $zone, array_keys(pigeon_accessory_zones())),
+    ['nido.style_title', 'nido.style_intro', 'nido.style_color', 'nido.style_eyes',
+        'nido.style_eyes_default', 'nido.style_none', 'nido.style_food', 'nido.style_save',
+        'nido.flash_style']
+);
+foreach (['it', 'en'] as $locale) {
+    foreach ($styleKeySuffixes as $key) {
+        if (t_locale($locale, $key) === $key) {
+            $styleKeysOk = false;
+        }
+    }
+}
+check('etichette aspetto Pip complete in italiano e inglese', $styleKeysOk);
+check('i nuovi sticker usano le animazioni disponibili',
+    message_sticker_allowed('hop') && message_sticker_allowed('eat')
+    && message_sticker_allowed('flies-around') && !message_sticker_allowed('boh'));
+$stickersSorted = MESSAGE_STICKERS;
+$animationsSorted = $animations;
+sort($stickersSorted);
+sort($animationsSorted);
+check('sticker ammessi = animazioni Lottie del pacchetto', $stickersSorted === $animationsSorted);
+check('pip-style.js presente per colorare a runtime', is_file(__DIR__ . '/../assets/vendor/pip-style.js'));
 
 // --- Validazione username -------------------------------------------------
 

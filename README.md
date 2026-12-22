@@ -22,9 +22,14 @@ Chat privata 1:1 con un piccione virtuale condiviso. Riscrittura in **PHP 8.1+ e
   promemoria "piccione affamato", anche con l'app completamente chiusa (con fallback al
   polling del browser nelle schede aperte).
 - Adozione condivisa di un piccione: richiesta, accettazione, rifiuto, annullamento.
-- Piccione illustrato in SVG animato: nome e personalità casuali, fame che cresce col tempo,
-  nutrimento e versi spontanei. Niente frasi umane: solo versi da piccione.
-- Pagina **Il nido** dedicata al piccione e pannello compatto dentro la chat.
+- Piccione **Pip** animato con Lottie: 15 animazioni (fermo, cammina, becca, tuba, vola, si gira,
+  saltella, dorme, felice, balla, legge, triste, pattina, mangia e "vola e ritorna"), nome e
+  personalità casuali, fame che cresce col tempo, nutrimento e versi spontanei. Niente frasi
+  umane: solo versi da piccione.
+- **Aspetto personalizzabile di Pip**: piumaggio (9 colori), occhi (9 colori), un accessorio per
+  zona (testa, viso, collo, zampe, borsa) e cibo preferito tra 8 cibi. La scelta è condivisa
+  dalla coppia e colora/veste Pip a runtime in chat e nel nido, senza spedire varianti dei file.
+- Pagina **Il nido** dedicata al piccione, con cura dell'aspetto, e pannello compatto nella chat.
 - **Profilo** con cambio username, cambio password, avatar personalizzato, preferenze notifiche,
   sicurezza/2FA, utenti bloccati ed eliminazione dell'account.
 - **Multilingua**: italiano (predefinito) e inglese, con selettore in ogni pagina; testi
@@ -82,7 +87,7 @@ sw.js                service worker: cache delle risorse statiche e fallback off
 offline.html         pagina mostrata quando si naviga senza rete
 api/messages.php     GET poll/ricerca / POST invio, modifica, elimina, reazioni
 api/typing.php       POST stato "sta scrivendo..."
-api/pigeon.php       POST request|accept|decline|cancel|feed
+api/pigeon.php       POST request|accept|decline|cancel|feed|style
 api/notifications.php  conteggi dei messaggi non letti
 api/push.php         configurazione VAPID, subscribe/unsubscribe e notifica di prova
 cron/pigeon-reminders.php  cron: versi del piccione e promemoria piccione affamato
@@ -90,10 +95,10 @@ cron/vapid-keys.php  generatore facoltativo di chiavi VAPID per config.php
 assets/app.js        polling, rendering, notifiche push, pannello piccione, QR e volo
 assets/style.css     tutto lo stile
 assets/fonts/        font locali e relative licenze
-assets/vendor/       qrcode-generator e lottie-web locali (MIT)
-assets/lottie/       animazioni Lottie di Pip (idle, fly, flies-around, peck, coo, turn, walk)
-assets/pip.svg       fotogramma statico di Pip, estratto dall'animazione, come fallback senza JavaScript
-assets/favicon.svg   favicon di Pip (ritaglio del fotogramma statico)
+assets/vendor/       qrcode-generator e lottie-web locali (MIT), pip-style.js per colorare Pip
+assets/lottie/       le 15 animazioni Lottie base di Pip (JSON, colorate a runtime da pip-style.js)
+assets/pip.svg       simbolo di Pip come fallback statico senza JavaScript
+assets/favicon.svg   favicon di Pip (icona app su sfondo giallo)
 assets/favicon-32.png e assets/apple-touch-icon.png  fallback e icona iOS
 assets/icon-192.png, assets/icon-512.png, assets/icon-maskable-512.png  icone PWA
 src/bootstrap.php    sessione, config, PDO, helper, error handler
@@ -283,14 +288,18 @@ current = min(100, hunger + floor((now - hunger_updated_at) / 600) * 5)
   volo e l'altro sono variabili.
   Nel nido il pulsante **Fai volare** fa spiccare il volo al piccione; ogni tanto lo fa
   anche da solo.
-- Le animazioni del piccione sono i file **Lottie** locali di Pip in `assets/lottie/`,
-  riprodotti con `lottie-web` (MIT, in `assets/vendor/`): `idle` e `peck` nel nido; nella
-  chat `fly`, `walk`, `peck`, `coo`, `idle` e `turn` (usato per girare il piccione quando
-  cambia direzione). Ogni animazione ha un livello già caricato e i cambi sono istantanei:
-  non si distrugge e ricrea il canvas, quindi il piccione non lampeggia. Se JavaScript o
-  Lottie non sono disponibili resta visibile il fotogramma statico `assets/pip.svg`, estratto
-  dalla stessa animazione. Con `prefers-reduced-motion: reduce` i voli si riducono a un
-  piccolo salto e le animazioni Lottie non vengono avviate.
+- Le animazioni del piccione sono i 15 file **Lottie** locali di Pip in `assets/lottie/`,
+  riprodotti con `lottie-web` (MIT, in `assets/vendor/`): `idle`/`eat`/`sad` nel nido e
+  `idle`, `walk`, `peck`, `coo`, `fly`, `turn`, `hop`, `sleep`, `happy`, `dance`, `read`,
+  `sad`, `skate`, `eat`, `flies-around` come sticker e azioni di terra in chat. I JSON sono
+  caricati via `fetch` e messi in cache dal service worker; ogni animazione ha un livello
+  già caricato e i cambi sono istantanei, senza distruggere e ricreare il canvas (niente
+  lampeggi). I JSON base non contengono varianti colore né file separati per ogni cibo:
+  `assets/vendor/pip-style.js` applica a runtime piumaggio, occhi, accessori e cibo
+  (`color`, `eyes`, `food`, `accessories`) prima di passare `animationData` a Lottie. Se
+  JavaScript o Lottie non sono disponibili resta visibile il simbolo statico
+  `assets/pip.svg`. Con `prefers-reduced-motion: reduce` i voli si riducono a un piccolo
+  salto e le animazioni Lottie non vengono avviate.
 
 Le costanti principali sono in cima a `src/pigeon.php`. La manutenzione opportunistica
 (circa un poll su 200) elimina i messaggi del piccione più vecchi di 30 giorni e riporta la
@@ -397,8 +406,8 @@ schermo intero come un'app.
   Pagine PHP e API non vengono mai messe in cache, quindi i dati privati non restano
   sul dispositivo.
 - Le icone sono `assets/icon-192.png`, `assets/icon-512.png`,
-  `assets/icon-maskable-512.png` e `assets/apple-touch-icon.png`; la pagina offline è
-  `offline.html` nella radice del progetto.
+  `assets/icon-maskable-512.png` e `assets/apple-touch-icon.png`, ricavate dalla nuova icona
+  di Pip; la pagina offline è `offline.html` nella radice del progetto.
 - `assets/app.js` registra il service worker e mostra un banner di installazione:
   compare sempre finché non viene chiuso; se il browser emette `beforeinstallprompt`
   (Android/desktop) mostra il pulsante **Installa** con il prompt nativo, altrimenti
@@ -464,8 +473,8 @@ Tutte le risposte sono JSON. Le POST richiedono l'header `X-CSRF-Token`.
   messaggio (resta il segnaposto "Messaggio eliminato").
 - `{"with": "...", "action": "react", "message_id": <id>, "emoji": "..."}`: aggiunge,
   cambia o toglie la propria reazione (una per utente per messaggio).
-- `{"with": "...", "action": "send", "sticker": "idle|fly|peck|coo|turn|walk"}`: invia uno
-  sticker animato di Pip (stessi limiti dell'invio messaggi; non modificabile).
+- `{"with": "...", "action": "send", "sticker": "idle|fly|peck|coo|turn|walk|hop|sleep|happy|dance|read|sad|skate|eat|flies-around"}`:
+  invia uno sticker animato di Pip (stessi limiti dell'invio messaggi; non modificabile).
 - `{"with": "...", "action": "pin", "message_id": <id>}` / `"action": "unpin"`: fissa o
   toglie il messaggio fissato della chat (uno per chat, visibile a entrambi).
 - `{"with": "...", "action": "bookmark", "message_id": <id>}`: aggiunge o toglie il
@@ -484,9 +493,12 @@ Tutte le risposte sono JSON. Le POST richiedono l'header `X-CSRF-Token`.
 | `decline` | `pending` e richiesta dell'altro | elimina la richiesta |
 | `cancel` | `pending` e richiesta mia | elimina la richiesta |
 | `feed` | `active` | riduce la fame e genera un messaggio (max uno ogni 2 minuti) |
+| `style` | `active` | aggiorna colore, occhi, accessori (uno per zona) e cibo preferito; accetta `{"style": {...}}` o i campi direttamente nel corpo |
 
 Gli stati non validi restituiscono 409. Tutte le azioni sono validate sul server: la UI non
-è considerata affidabile.
+è considerata affidabile. I valori sconosciuti di stile tornano ai default; le colonne
+`pigeons.color`, `eyes`, `food`, `accessories` sono in `schema.sql` e vengono aggiunte
+automaticamente anche sui database esistenti.
 
 ## Test
 
@@ -532,7 +544,11 @@ Con due browser e due utenti:
       tanto si posa per beccare, camminare, tubare o restare fermo. I cambi di animazione
       non lampeggiano (nessun canvas svuotato).
 - [ ] Nel nido il pulsante "Fai volare" anima il piccione e lo riporta al posatoio; con
-      movimento ridotto l'animazione è solo un piccolo salto.
+      movimento ridotto l'animazione è solo un piccolo salto. Dopo il pasto Pip mostra
+      `pip-eat`; ad alta fame mostra `pip-sad`.
+- [ ] Dal nido si cambiano piumaggio, occhi, accessori e cibo: il look resta dopo il reload,
+      si riflette su chat, volo, sticker e (dove presente) sugli sticker del partner, e non
+      vengono richiesti file duplicati per colore o cibo.
 - [ ] Con l'app di autenticazione, un codice già usato viene rifiutato (anti-replay).
 - [ ] Una POST senza token CSRF viene rifiutata.
 - [ ] Con la scheda nascosta il polling si ferma (scheda Network del browser) e riparte

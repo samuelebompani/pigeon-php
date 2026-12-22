@@ -24,6 +24,7 @@ $backUrl = url('nido.php?with=' . rawurlencode((string) $other['username']));
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     require_csrf_form();
     $action = param_string($_POST, 'action');
+    $fedOk = false;
 
     try {
         switch ($action) {
@@ -43,6 +44,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             case 'feed':
                 pigeon_feed($chatId, (int) $me['id']);
                 set_flash('success', t('nido.flash_fed'));
+                $fedOk = true;
+                break;
+            case 'style':
+                pigeon_update_style($chatId, $_POST);
+                set_flash('success', t('nido.flash_style'));
                 break;
             default:
                 throw new InvalidArgumentException(t('errors.action_unknown'));
@@ -51,7 +57,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         set_flash('error', $e->getMessage());
     }
 
-    redirect('nido.php?with=' . rawurlencode((string) $other['username']));
+    $redirect = 'nido.php?with=' . rawurlencode((string) $other['username']);
+    if ($fedOk) {
+        $redirect .= '&fed=1';
+    }
+    redirect($redirect);
 }
 
 $pigeon = get_pigeon($chatId);
@@ -59,6 +69,7 @@ $now = time();
 $hunger = $pigeon !== null && $pigeon['status'] === 'active'
     ? current_hunger($pigeon, $now)
     : 0;
+$style = $pigeon !== null ? pigeon_style_from_row($pigeon) : pigeon_normalize_style([]);
 $flash = take_flash();
 
 $sounds = [];
@@ -145,9 +156,11 @@ require PIGEON_ROOT . '/src/views/header.php';
     <?php
     $elapsed = max(0, $now - utc_ts((string) $pigeon['hunger_updated_at']));
     $nextStep = HUNGER_INTERVAL_S - ($elapsed % HUNGER_INTERVAL_S);
+    $justFed = ($_GET['fed'] ?? '') === '1';
+    $heroAnimation = $justFed ? 'eat' : ($hunger >= MAX_HUNGER - 20 ? 'sad' : 'idle');
     ?>
     <section class="nido-hero" data-pigeon-flight>
-      <div class="nido-bird nido-bird-live pigeon-stage <?= e(pigeon_state_classes((string) $pigeon['personality'], $hunger)) ?>" data-pigeon-avatar aria-hidden="true"><?= pigeon_lottie_html($hunger >= 80 ? 'peck' : 'idle') ?></div>
+      <div class="nido-bird nido-bird-live pigeon-stage <?= e(pigeon_state_classes((string) $pigeon['personality'], $hunger)) ?>" data-pigeon-avatar data-pigeon-idle="<?= e($hunger >= MAX_HUNGER - 20 ? 'sad' : 'idle') ?>" aria-hidden="true"><?= pigeon_lottie_html($heroAnimation, '', $style) ?></div>
       <div class="nido-copy">
         <p class="eyebrow"><?= e(t('nido.active_eyebrow', ['username' => (string) $other['username']])) ?></p>
         <h1><?= e((string) $pigeon['name']) ?></h1>
@@ -210,6 +223,78 @@ require PIGEON_ROOT . '/src/views/header.php';
         </dl>
       </section>
     </div>
+
+    <section class="card pigeon-style-card">
+      <h2><?= e(t('nido.style_title')) ?></h2>
+      <p class="muted card-intro"><?= e(t('nido.style_intro')) ?></p>
+      <form method="post" action="<?= e($backUrl) ?>" class="form pigeon-style-form">
+        <input type="hidden" name="csrf_token" value="<?= e(csrf_token()) ?>">
+        <input type="hidden" name="action" value="style">
+
+        <fieldset class="fieldset">
+          <legend><?= e(t('nido.style_color')) ?></legend>
+          <div class="choice-grid choice-grid-colors">
+            <?php foreach (pigeon_colors() as $color): ?>
+              <label class="choice choice-color" title="<?= e(t('pip.color_' . $color)) ?>">
+                <input type="radio" name="color" value="<?= e($color) ?>"
+                  aria-label="<?= e(t('pip.color_' . $color)) ?>"
+                  <?= $style['color'] === $color ? 'checked' : '' ?>>
+                <span class="swatch pip-color-<?= e($color) ?>"></span>
+              </label>
+            <?php endforeach; ?>
+          </div>
+        </fieldset>
+
+        <fieldset class="fieldset">
+          <legend><?= e(t('nido.style_eyes')) ?></legend>
+          <div class="choice-grid choice-grid-colors">
+            <label class="choice" title="<?= e(t('nido.style_eyes_default')) ?>">
+              <input type="radio" name="eyes" value=""
+                aria-label="<?= e(t('nido.style_eyes_default')) ?>"
+                <?= $style['eyes'] === null ? 'checked' : '' ?>>
+              <span class="choice-face">👁️</span>
+            </label>
+            <?php foreach (pigeon_eye_colors() as $eye): ?>
+              <label class="choice choice-color" title="<?= e(t('pip.eye_' . $eye)) ?>">
+                <input type="radio" name="eyes" value="<?= e($eye) ?>"
+                  aria-label="<?= e(t('pip.eye_' . $eye)) ?>"
+                  <?= $style['eyes'] === $eye ? 'checked' : '' ?>>
+                <span class="swatch pip-eye-<?= e($eye) ?>"></span>
+              </label>
+            <?php endforeach; ?>
+          </div>
+        </fieldset>
+
+        <div class="pigeon-style-grid">
+          <?php foreach (pigeon_accessory_zones() as $zone => $options): ?>
+            <label class="field">
+              <span><?= e(t('nido.style_zone_' . $zone)) ?></span>
+              <select name="accessory_<?= e($zone) ?>">
+                <option value=""><?= e(t('nido.style_none')) ?></option>
+                <?php foreach ($options as $accessory): ?>
+                  <option value="<?= e($accessory) ?>" <?= in_array($accessory, $style['accessories'], true) ? 'selected' : '' ?>>
+                    <?= e(t('pip.acc_' . $accessory)) ?>
+                  </option>
+                <?php endforeach; ?>
+              </select>
+            </label>
+          <?php endforeach; ?>
+
+          <label class="field">
+            <span><?= e(t('nido.style_food')) ?></span>
+            <select name="food">
+              <?php foreach (pigeon_foods() as $food): ?>
+                <option value="<?= e($food) ?>" <?= $style['food'] === $food ? 'selected' : '' ?>>
+                  <?= e(t('pip.food_' . $food)) ?>
+                </option>
+              <?php endforeach; ?>
+            </select>
+          </label>
+        </div>
+
+        <button class="btn btn-primary" type="submit"><?= e(t('nido.style_save')) ?></button>
+      </form>
+    </section>
 
     <section class="card">
       <h2><?= e(t('nido.last_coos')) ?></h2>

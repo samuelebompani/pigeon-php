@@ -11,7 +11,7 @@
  * (es. /pigeon/).
  */
 
-const VERSION = 'pigeon-v4';
+const VERSION = 'pigeon-v5';
 const CACHE = `pigeon-static-${VERSION}`;
 const OFFLINE_URL = './offline.html';
 const ASSETS_PREFIX = new URL('./assets/', self.location).pathname;
@@ -20,6 +20,7 @@ const PRECACHE = [
   './offline.html',
   './assets/style.css',
   './assets/app.js',
+  './assets/vendor/pip-style.js',
   './assets/favicon.svg',
   './assets/icon-192.png',
   './assets/icon-512.png',

@@ -9,6 +9,12 @@ Options -Indexes
   Require all denied
 </FilesMatch>
 
+# Compress JSON, SVG, CSS e JS se il modulo è disponibile: i Lottie di Pip
+# passano da ~9,7 MB a meno di 1 MB sulla rete.
+<IfModule mod_deflate.c>
+  AddOutputFilterByType DEFLATE text/html text/css text/plain text/xml text/javascript application/javascript application/json image/svg+xml
+</IfModule>
+
 <IfModule mod_headers.c>
   Header set X-Content-Type-Options "nosniff"
   Header set Referrer-Policy "same-origin"

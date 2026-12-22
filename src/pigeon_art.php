@@ -1,13 +1,15 @@
 <?php
 declare(strict_types=1);
 
+require_once __DIR__ . '/pigeon.php';
+
 /**
  * Illustrazioni e markup del piccione.
  *
  * L'unico piccione usato dall'interfaccia è Pip, quello delle animazioni
- * Lottie in `assets/lottie/`. `assets/pip.svg` è il fotogramma statico
- * estratto dalla stessa animazione e serve solo come fallback senza
- * JavaScript. Colori e stati sono gestiti dalle classi CSS
+ * Lottie in `assets/lottie/`. `assets/pip.svg` è il simbolo statico di Pip e
+ * serve come fallback senza JavaScript; `pip-style.js` colora e veste le
+ * animazioni a runtime. Personalità e fame restano classi CSS
  * `pigeon--<personalità>` e `pigeon--<fame>`.
  */
 
@@ -26,30 +28,79 @@ function pigeon_state_classes(?string $personality = null, ?int $hunger = null):
 }
 
 /**
- * Piccione animato (Pip) con Lottie. Il contenitore parte con il fotogramma
- * statico `assets/pip.svg`, estratto dalla stessa animazione, e viene
- * sostituito dall'animazione SVG locale quando `lottie-web` è disponibile.
+ * Animazioni Lottie disponibili nel pacchetto Pip.
+ *
+ * @return list<string>
  */
-function pigeon_lottie_html(string $animation = 'idle', string $extraClasses = ''): string
+function pigeon_lottie_animations(): array
 {
-    $allowed = ['idle', 'fly', 'flies-around', 'peck', 'coo', 'turn', 'walk'];
-    if (!in_array($animation, $allowed, true)) {
-        $animation = 'idle';
+    return [
+        'idle', 'walk', 'peck', 'coo', 'fly', 'turn', 'hop', 'sleep',
+        'happy', 'dance', 'read', 'sad', 'skate', 'eat', 'flies-around',
+    ];
+}
+
+function pigeon_lottie_version(): string
+{
+    static $version = null;
+    if ($version !== null) {
+        return $version;
     }
 
+    $latest = 0;
+    $pattern = dirname(__DIR__) . '/assets/lottie/pip-*.json';
+    foreach (glob($pattern) ?: [] as $file) {
+        $mtime = @filemtime($file);
+        if ($mtime !== false && $mtime > $latest) {
+            $latest = $mtime;
+        }
+    }
+
+    $version = $latest > 0 ? (string) $latest : '';
+    return $version;
+}
+
+/**
+ * Piccione animato (Pip) con Lottie. Il contenitore parte con il fotogramma
+ * statico `assets/pip.svg`, e viene sostituito dall'animazione SVG locale
+ * quando `lottie-web` è disponibile. `pip-style.js` applica a runtime
+ * piumaggio, occhi, accessori e cibo scelti per il piccione.
+ *
+ * @param array<string, mixed> $style
+ */
+function pigeon_lottie_html(string $animation = 'idle', string $extraClasses = '', array $style = []): string
+{
+    if (!in_array($animation, pigeon_lottie_animations(), true)) {
+        $animation = 'idle';
+    }
+    $look = pigeon_normalize_style($style);
+
     $classes = trim('pigeon-art pigeon-photo pigeon-lottie ' . $extraClasses);
+    $attributes = sprintf(
+        'data-pigeon-color="%s" data-pigeon-food="%s"',
+        e($look['color']),
+        e($look['food'])
+    );
+    if ($look['eyes'] !== null) {
+        $attributes .= ' data-pigeon-eyes="' . e($look['eyes']) . '"';
+    }
+    if ($look['accessories'] !== []) {
+        $attributes .= ' data-pigeon-accessories="' . e(implode(',', $look['accessories'])) . '"';
+    }
 
     return sprintf(
         '<span class="%s" data-pigeon-lottie data-lottie-animation="%s"'
-        . ' data-lottie-base="%s" data-lottie-src="%s" aria-hidden="true">'
+        . ' data-lottie-base="%s" data-lottie-version="%s" data-lottie-src="%s" %s aria-hidden="true">'
         . '<img class="pigeon-photo-img pigeon-lottie-fallback" src="%s" alt=""'
         . ' width="512" height="512" draggable="false" decoding="async">'
         . '<span class="pigeon-lottie-canvas" data-lottie-canvas></span></span>',
         e($classes),
         e($animation),
         e(url('assets/lottie/')),
-        e(url('assets/lottie/pip-' . $animation . '.json')),
-        e(url('assets/pip.svg'))
+        e(pigeon_lottie_version()),
+        e(asset_url('assets/lottie/pip-' . $animation . '.json')),
+        $attributes,
+        e(asset_url('assets/pip.svg'))
     );
 }
 
@@ -64,8 +115,8 @@ function pigeon_art_svg(string $extraClasses = ''): string
 }
 
 /**
- * Fotogramma statico di Pip (estratto dall'animazione): usato per gli avatar
- * dei messaggi del piccione e come fallback quando Lottie non è attivo.
+ * Simbolo statico di Pip: usato per gli avatar dei messaggi del piccione e
+ * come fallback quando Lottie non è attivo.
  */
 function pigeon_static_svg(string $extraClasses = ''): string
 {
@@ -76,7 +127,7 @@ function pigeon_static_svg(string $extraClasses = ''): string
         . '<img class="pigeon-photo-img" src="%s" alt="" width="512" height="512"'
         . ' draggable="false" decoding="async"></span>',
         e($classes),
-        e(url('assets/pip.svg'))
+        e(asset_url('assets/pip.svg'))
     );
 }
 

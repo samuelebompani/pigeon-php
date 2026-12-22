@@ -21,7 +21,10 @@ const REPORT_DETAILS_MAX = 1000;
 const MESSAGE_EDIT_WINDOW_S = 900;
 const MESSAGE_SEARCH_MAX = 50;
 const TYPING_EXPIRY_S = 6;
-const MESSAGE_STICKERS = ['idle', 'fly', 'peck', 'coo', 'turn', 'walk'];
+const MESSAGE_STICKERS = [
+    'idle', 'fly', 'peck', 'coo', 'turn', 'walk',
+    'hop', 'sleep', 'happy', 'dance', 'read', 'sad', 'skate', 'eat', 'flies-around',
+];
 const DISAPPEARING_OPTIONS = [0, 300, 3600, 86400, 604800];
 
 function message_reaction_emojis(): array

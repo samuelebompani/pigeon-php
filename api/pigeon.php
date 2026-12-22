@@ -53,6 +53,12 @@ try {
         case 'feed':
             pigeon_feed($chatId, $meId);
             break;
+        case 'style':
+            $styleInput = isset($body['style']) && is_array($body['style'])
+                ? $body['style']
+                : $body;
+            pigeon_update_style($chatId, $styleInput);
+            break;
         default:
             json_error(400, t('errors.action_unknown'));
     }
