@@ -165,6 +165,7 @@ require PIGEON_ROOT . '/src/views/topbar.php';
       data-other-color="<?= e(avatar_color($other)) ?>"
       data-other-avatar="<?= e(avatar_class($other)) ?>"
       data-csrf="<?= e(csrf_token()) ?>"
+      data-sticker-names="<?= e(implode(',', MESSAGE_STICKERS)) ?>"
       data-messages-url="<?= e(url('api/messages.php')) ?>"
       data-typing-url="<?= e(url('api/typing.php')) ?>"
       data-pigeon-url="<?= e(url('api/pigeon.php')) ?>"

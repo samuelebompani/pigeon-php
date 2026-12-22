@@ -5849,6 +5849,10 @@ body.chat-page.keyboard-open .install-prompt {
   font-size: 1.05rem;
 }
 
+.pigeon-style-form .swatch {
+  border-width: 1.5px;
+}
+
 .pigeon-style-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(10.5rem, 1fr));
@@ -5863,15 +5867,15 @@ body.chat-page.keyboard-open .install-prompt {
   padding: 0.55rem 0.75rem;
 }
 
-.pip-color-grigio { --avatar-bg: #7f8aa8; --avatar-ring: #5f6a82; }
-.pip-color-bianco { --avatar-bg: #f1f2f7; --avatar-ring: #b9bfd1; }
-.pip-color-nero { --avatar-bg: #3b3e50; --avatar-ring: #1d1f2b; }
-.pip-color-marrone { --avatar-bg: #94644e; --avatar-ring: #6d4636; }
-.pip-color-crema { --avatar-bg: #d8bc94; --avatar-ring: #a38664; }
-.pip-color-rosa { --avatar-bg: #e693af; --avatar-ring: #b66886; }
-.pip-color-azzurro { --avatar-bg: #77adda; --avatar-ring: #4d7ca6; }
-.pip-color-menta { --avatar-bg: #7ac0a0; --avatar-ring: #4d8f74; }
-.pip-color-lilla { --avatar-bg: #9f89cf; --avatar-ring: #6f5aa3; }
+.pip-color-grigio { --avatar-bg: #a3aec6; --avatar-ring: #7f8aa8; }
+.pip-color-bianco { --avatar-bg: #ffffff; --avatar-ring: #b9bfd1; }
+.pip-color-nero { --avatar-bg: #50546a; --avatar-ring: #232634; }
+.pip-color-marrone { --avatar-bg: #b98a6c; --avatar-ring: #6d4636; }
+.pip-color-crema { --avatar-bg: #e8d6b9; --avatar-ring: #a38664; }
+.pip-color-rosa { --avatar-bg: #f2b7ca; --avatar-ring: #b66886; }
+.pip-color-azzurro { --avatar-bg: #a3cbea; --avatar-ring: #4d7ca6; }
+.pip-color-menta { --avatar-bg: #a7dac1; --avatar-ring: #4d8f74; }
+.pip-color-lilla { --avatar-bg: #c4b2e5; --avatar-ring: #6f5aa3; }
 
 .pip-eye-arancio { --avatar-bg: #ee9c3c; --avatar-ring: rgba(0, 0, 0, 0.18); }
 .pip-eye-giallo { --avatar-bg: #ffd02e; --avatar-ring: rgba(0, 0, 0, 0.18); }

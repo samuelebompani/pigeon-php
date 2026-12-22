@@ -61,10 +61,10 @@ function pigeon_lottie_version(): string
 }
 
 /**
- * Piccione animato (Pip) con Lottie. Il contenitore parte con il fotogramma
- * statico `assets/pip.svg`, e viene sostituito dall'animazione SVG locale
- * quando `lottie-web` è disponibile. `pip-style.js` applica a runtime
- * piumaggio, occhi, accessori e cibo scelti per il piccione.
+ * Piccione animato (Pip) con Lottie. Il contenitore parte con il simbolo
+ * statico `assets/pip.svg` come fallback e viene sostituito dall'animazione
+ * SVG locale quando `lottie-web` è disponibile. `pip-style.js` applica a
+ * runtime piumaggio, occhi, accessori e cibo scelti per il piccione.
  *
  * @param array<string, mixed> $style
  */

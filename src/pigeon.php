@@ -219,7 +219,7 @@ function pigeon_normalize_style(array $input): array
 {
     $defaults = pigeon_style_defaults();
 
-    $color = is_string($input['color'] ?? null) ? $input['color'] : $defaults['color'];
+    $color = is_string($input['color'] ?? null) ? trim($input['color']) : $defaults['color'];
     if (!in_array($color, pigeon_colors(), true)) {
         $color = $defaults['color'];
     }
@@ -229,7 +229,7 @@ function pigeon_normalize_style(array $input): array
         $eyes = null;
     }
 
-    $food = is_string($input['food'] ?? null) ? $input['food'] : $defaults['food'];
+    $food = is_string($input['food'] ?? null) ? trim($input['food']) : $defaults['food'];
     if (!in_array($food, pigeon_foods(), true)) {
         $food = $defaults['food'];
     }
@@ -313,8 +313,18 @@ function pigeon_ensure_schema(): void
         'accessories' => 'VARCHAR(255) NULL',
     ];
     foreach ($definitions as $column => $sql) {
-        if (!isset($columns[$column])) {
+        if (isset($columns[$column])) {
+            continue;
+        }
+        try {
             $pdo->exec('ALTER TABLE pigeons ADD COLUMN `' . $column . '` ' . $sql);
+        } catch (PDOException $e) {
+            // Due richieste possono migrare insieme: la colonna aggiunta
+            // dall'altra va bene, altri errori vanno propagati.
+            $driverCode = $e->errorInfo[1] ?? null;
+            if ($driverCode !== 1060 && $e->getCode() !== '42S21') {
+                throw $e;
+            }
         }
     }
 

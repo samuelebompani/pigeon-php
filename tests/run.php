@@ -232,6 +232,24 @@ foreach (['it', 'en'] as $locale) {
     }
 }
 check('etichette aspetto Pip complete in italiano e inglese', $styleKeysOk);
+
+$stickerKeysOk = true;
+foreach (['it', 'en'] as $locale) {
+    foreach (MESSAGE_STICKERS as $sticker) {
+        if (t_locale($locale, 'sticker.' . $sticker) === 'sticker.' . $sticker) {
+            $stickerKeysOk = false;
+        }
+    }
+}
+check('etichette sticker complete in italiano e inglese', $stickerKeysOk);
+
+$trimmedStyle = pigeon_normalize_style([
+    'color' => ' menta ', 'eyes' => ' viola ', 'food' => ' pizza ',
+]);
+check('normalizzazione: spazi rimossi da colore, occhi e cibo',
+    $trimmedStyle['color'] === 'menta'
+    && $trimmedStyle['eyes'] === 'viola'
+    && $trimmedStyle['food'] === 'pizza');
 check('i nuovi sticker usano le animazioni disponibili',
     message_sticker_allowed('hop') && message_sticker_allowed('eat')
     && message_sticker_allowed('flies-around') && !message_sticker_allowed('boh'));

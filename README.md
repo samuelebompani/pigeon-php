@@ -407,7 +407,8 @@ schermo intero come un'app.
   sul dispositivo.
 - Le icone sono `assets/icon-192.png`, `assets/icon-512.png`,
   `assets/icon-maskable-512.png` e `assets/apple-touch-icon.png`, ricavate dalla nuova icona
-  di Pip; la pagina offline è `offline.html` nella radice del progetto.
+  di Pip; la maskable ha Pip ridimensionato dentro l'area sicura. La pagina offline è
+  `offline.html` nella radice del progetto.
 - `assets/app.js` registra il service worker e mostra un banner di installazione:
   compare sempre finché non viene chiuso; se il browser emette `beforeinstallprompt`
   (Android/desktop) mostra il pulsante **Installa** con il prompt nativo, altrimenti
@@ -507,10 +508,10 @@ php tests/run.php
 ```
 
 Testa `current_hunger`, il calcolo dopo il pasto, le fasce e le etichette del piccione, i versi
-per personalità, la validazione di username/password, TOTP (vettori RFC 6238), base32,
-codici di recupero, hashing delle password e Web Push (HKDF RFC 5869, cifratura/decifratura
-aes128gcm, firma ES256 e header VAPID, validazione sottoscrizioni). Non richiede database né
-configurazione.
+per personalità, la normalizzazione dell'aspetto di Pip, la lista di animazioni/sticker, la
+validazione di username/password, TOTP (vettori RFC 6238), base32, codici di recupero,
+hashing delle password e Web Push (HKDF RFC 5869, cifratura/decifratura aes128gcm, firma
+ES256 e header VAPID, validazione sottoscrizioni). Non richiede database né configurazione.
 
 ### Verifica manuale
 
@@ -545,10 +546,11 @@ Con due browser e due utenti:
       non lampeggiano (nessun canvas svuotato).
 - [ ] Nel nido il pulsante "Fai volare" anima il piccione e lo riporta al posatoio; con
       movimento ridotto l'animazione è solo un piccolo salto. Dopo il pasto Pip mostra
-      `pip-eat`; ad alta fame mostra `pip-sad`.
-- [ ] Dal nido si cambiano piumaggio, occhi, accessori e cibo: il look resta dopo il reload,
-      si riflette su chat, volo, sticker e (dove presente) sugli sticker del partner, e non
-      vengono richiesti file duplicati per colore o cibo.
+      `pip-eat` una volta e torna fermo; ad alta fame mostra `pip-sad`.
+- [ ] Dal nido si cambiano piumaggio, occhi, accessori e cibo: l'anteprima si aggiorna
+      subito, il look resta dopo il reload, si riflette su chat, volo, sticker e (dove
+      presente) sugli sticker del partner, e non vengono richiesti file duplicati per
+      colore o cibo.
 - [ ] Con l'app di autenticazione, un codice già usato viene rifiutato (anti-replay).
 - [ ] Una POST senza token CSRF viene rifiutata.
 - [ ] Con la scheda nascosta il polling si ferma (scheda Network del browser) e riparte

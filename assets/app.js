@@ -381,18 +381,18 @@
     return pigeonLottieJsonCache.get(url);
   }
 
-  function stylePigeonLottieData(url, host, json) {
+  function stylePigeonLottieData(animationName, host, json) {
     const look = readPigeonLook(host);
     if (typeof window.pipStyle !== 'function') {
       return json;
     }
-    let accessories = look.accessories.slice();
-    if (url.indexOf('pip-skate.json') !== -1) {
-      // Nell'animazione dei pattini devono esserci i pattini, anche se il
-      // piccione di solito porta scarpe, tacchi o niente.
-      accessories = accessories.filter((item) => (
-        item !== 'shoes' && item !== 'skates' && item !== 'heels'
-      ));
+    const accessories = look.accessories.slice();
+    const hasFeet = accessories.some((item) => (
+      item === 'shoes' || item === 'skates' || item === 'heels'
+    ));
+    if (animationName === 'skate' && !hasFeet) {
+      // `pip-skate` ha i pattini già attivi: se non è stata scelta
+      // un'altra calzatura, li mostriamo anche qui (come in anteprima).
       accessories.push('skates');
     }
     try {
@@ -430,6 +430,7 @@
         active: null,
         pending: null,
         autoplay: true,
+        destroyed: false,
       };
       lottieStages.set(host, stage);
     }
@@ -513,7 +514,10 @@
 
     layer.promise = fetchPigeonLottieJson(source)
       .then((json) => {
-        const data = stylePigeonLottieData(source, host, json);
+        if (stage.destroyed) {
+          return null;
+        }
+        const data = stylePigeonLottieData(animationName, host, json);
         const animation = window.lottie.loadAnimation({
           container,
           renderer: 'svg',
@@ -550,6 +554,9 @@
         return animation;
       })
       .catch((error) => {
+        if (stage.destroyed) {
+          return null;
+        }
         layer.failed = true;
         markFailed();
         if (!layer.ready && stage.layers.get(animationName) === layer) {
@@ -615,6 +622,49 @@
     document.querySelectorAll('[data-pigeon-lottie]').forEach((host) => {
       initPigeonLottie(host);
     });
+  }
+
+  /**
+   * Butta via lo stage Lottie di un contenitore (animazioni comprese) per
+   * poterne ricreare uno con un look diverso senza lasciare canvas orfani.
+   */
+  function destroyPigeonLottieStage(host) {
+    if (!host) {
+      return;
+    }
+    const stage = lottieStages.get(host);
+    if (stage) {
+      stage.destroyed = true;
+      stage.layers.forEach((layer) => {
+        if (layer.animation && typeof layer.animation.destroy === 'function') {
+          try {
+            layer.animation.destroy();
+          } catch (error) {
+            // Ignora: il player potrebbe essere già stato smontato.
+          }
+        }
+      });
+      lottieStages.delete(host);
+    }
+    host.querySelectorAll('.pigeon-lottie-canvas').forEach((canvas) => canvas.remove());
+    host.classList.remove('is-lottie-ready');
+  }
+
+  /**
+   * Riapplica il look a un contenitore già montato, mantenendo lo stesso host
+   * (utile per l'anteprima nel nido e per aggiornare gli sticker in chat).
+   */
+  function applyPigeonLookToHost(host, style, animationName) {
+    if (!host) {
+      return;
+    }
+    destroyPigeonLottieStage(host);
+    setPigeonLook(host, style);
+    if (animationName) {
+      host.dataset.lottieAnimation = animationName;
+      host.dataset.lottieSrc = lottieAnimationSrc(host, animationName);
+    }
+    initPigeonLottie(host);
   }
 
   function preloadPigeonLottie(stage, names) {
@@ -775,6 +825,10 @@
 
       const bind = (loadedAnimation) => {
         if (settled) {
+          return;
+        }
+        if (!loadedAnimation) {
+          finish(false);
           return;
         }
         animation = loadedAnimation;
@@ -2176,10 +2230,73 @@
     const lottieHost = bird.querySelector('[data-pigeon-lottie]');
     const idleAnimation = bird.dataset.pigeonIdle
       || (lottieHost ? (lottieHost.dataset.lottieAnimation || 'idle') : 'idle');
-    initPigeonLottie(lottieHost);
+    const initialAnimation = lottieHost
+      ? (lottieHost.dataset.lottieAnimation || 'idle')
+      : 'idle';
+    const introEat = !!lottieHost && initialAnimation === 'eat' && idleAnimation !== 'eat';
 
     let flying = false;
     let autoTimer = null;
+
+    if (introEat) {
+      initPigeonLottie(lottieHost, { loop: false });
+      const eatStage = getLottieStage(lottieHost);
+      const eatLayer = eatStage.layers.get(initialAnimation);
+      if (eatLayer && eatLayer.promise) {
+        eatLayer.promise.then((animation) => {
+          if (!animation) {
+            return;
+          }
+          animation.addEventListener('complete', () => {
+            if (!flying) {
+              setPigeonLottieAnimation(bird, idleAnimation);
+            }
+          }, { once: true });
+        }).catch(() => {});
+      }
+      // Il pasto è già stato registrato: togliamo `fed` dalla barra indirizzi
+      // così un refresh non fa rimangiare Pip all'infinito.
+      if (window.history && typeof window.history.replaceState === 'function') {
+        const currentUrl = new URL(window.location.href);
+        if (currentUrl.searchParams.get('fed') === '1') {
+          currentUrl.searchParams.delete('fed');
+          window.history.replaceState(null, '', currentUrl.pathname + currentUrl.search + currentUrl.hash);
+        }
+      }
+    } else {
+      initPigeonLottie(lottieHost);
+    }
+
+    const styleForm = document.querySelector('.pigeon-style-form');
+    if (styleForm && lottieHost && !reduceMotion.matches) {
+      let previewTimer = 0;
+      styleForm.addEventListener('change', () => {
+        if (flying) {
+          return;
+        }
+        window.clearTimeout(previewTimer);
+        previewTimer = window.setTimeout(() => {
+          if (flying) {
+            return;
+          }
+          const checkedColor = styleForm.querySelector('input[name="color"]:checked');
+          const checkedEyes = styleForm.querySelector('input[name="eyes"]:checked');
+          const foodSelect = styleForm.querySelector('select[name="food"]');
+          const accessories = [];
+          styleForm.querySelectorAll('select[name^="accessory_"]').forEach((select) => {
+            if (select.value) {
+              accessories.push(select.value);
+            }
+          });
+          applyPigeonLookToHost(lottieHost, {
+            color: checkedColor ? checkedColor.value : 'grigio',
+            eyes: checkedEyes && checkedEyes.value ? checkedEyes.value : null,
+            food: foodSelect ? foodSelect.value : 'panettone',
+            accessories,
+          }, idleAnimation);
+        }, 70);
+      });
+    }
 
     function finishFlight() {
       bird.classList.remove('is-flying');
@@ -2513,10 +2630,16 @@
     const pinnedRemove = root.querySelector('[data-pinned-remove]');
     const stickerToggle = root.querySelector('[data-toggle-stickers]');
     const stickerPicker = root.querySelector('[data-sticker-picker]');
-    const stickerNames = [
-      'idle', 'fly', 'peck', 'coo', 'turn', 'walk',
-      'hop', 'sleep', 'happy', 'dance', 'read', 'sad', 'skate', 'eat', 'flies-around',
-    ];
+    const stickerNamesFromServer = (root.dataset.stickerNames || '')
+      .split(',')
+      .map((item) => item.trim())
+      .filter(Boolean);
+    const stickerNames = stickerNamesFromServer.length > 0
+      ? stickerNamesFromServer
+      : [
+          'idle', 'fly', 'peck', 'coo', 'turn', 'walk',
+          'hop', 'sleep', 'happy', 'dance', 'read', 'sad', 'skate', 'eat', 'flies-around',
+        ];
     let stickerPickerBuilt = false;
     const defaultSubmitLabel = submitBtn.textContent;
     const REACTION_EMOJIS = ['❤️', '😂', '😮', '😢', '👍', '🐦'];
@@ -5004,35 +5127,13 @@
       }
       lastStickerStyleSignature = signature;
 
-      messagesEl.querySelectorAll('.log-sticker-art').forEach((art) => {
-        const host = art.querySelector('[data-pigeon-lottie]');
-        if (!host) {
-          return;
-        }
-        const replacement = buildPigeonLottie(
-          'log-sticker-art',
-          host.dataset.lottieAnimation || 'idle',
-          { style }
-        );
-        replacement.setAttribute('aria-hidden', 'true');
-        art.replaceWith(replacement);
+      messagesEl.querySelectorAll('.log-sticker-art [data-pigeon-lottie]').forEach((host) => {
+        applyPigeonLookToHost(host, style);
       });
 
       if (stickerPicker) {
-        stickerPicker.querySelectorAll('.sticker-option-art').forEach((art) => {
-          const host = art.matches('[data-pigeon-lottie]')
-            ? art
-            : (art.querySelector ? art.querySelector('[data-pigeon-lottie]') : null);
-          if (!host) {
-            return;
-          }
-          const replacement = buildPigeonLottie(
-            'sticker-option-art',
-            host.dataset.lottieAnimation || 'idle',
-            { style }
-          );
-          replacement.setAttribute('aria-hidden', 'true');
-          art.replaceWith(replacement);
+        stickerPicker.querySelectorAll('.sticker-option-art [data-pigeon-lottie]').forEach((host) => {
+          applyPigeonLookToHost(host, style);
         });
       }
     }
